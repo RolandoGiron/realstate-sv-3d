@@ -1,0 +1,498 @@
+<!doctype html>
+<html lang="es-SV">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Economía del piloto · Realstate SV 3D</title>
+<style>
+:root {
+  --ink:#142f30; --sub:#506360; --bg:#f4f4ed; --paper:#fffefa; --sea:#006655;
+  --edge:#d6dcd2; --lime:#e2f592; --coral:#ffc0a7; --mint:#8edcd1; --rust:#943e26;
+  font-family:"Segoe UI",system-ui,-apple-system,sans-serif; font-size:16px;
+}
+* {box-sizing:border-box}
+[hidden] {display:none!important}
+body {margin:0;color:var(--ink);background:var(--bg);line-height:1.5}
+input,button {font:inherit}
+a,button {touch-action:manipulation}
+button {color:inherit;cursor:pointer;background:transparent}
+:focus-visible {outline:3px solid #ba551b;outline-offset:3px}
+.shell {max-width:1160px;margin:0 auto;padding:0 clamp(16px,4.8vw,62px)}
+.mast {border-bottom:1px solid var(--edge)}
+.bar,.brand,nav,.row,.data,.presets,.chips,.rowhead,.actions {display:flex;align-items:center}
+.bar,.row,.data,.rowhead,.actions {justify-content:space-between}
+.bar {gap:28px;min-height:76px}
+.brand {font-weight:720;font-size:1.04rem;letter-spacing:-.02em;gap:10px;white-space:nowrap}
+.brand svg {width:38px;height:38px}
+.scope {color:var(--sub);font-size:.85rem}
+nav {gap:24px;align-self:stretch}
+nav a {border-bottom:3px solid transparent;color:var(--sub);text-decoration:none;display:flex;align-items:center;justify-content:center;font-weight:630;padding:3px 2px 0}
+nav a[aria-current="page"] {color:var(--sea);border-color:var(--sea)}
+nav a:hover {color:var(--ink)}
+.intro {margin:34px 0 24px}
+.label {font-size:.72rem;font-weight:750;letter-spacing:.12em;text-transform:uppercase}
+.intro .label,.index {color:var(--sea)}
+h1,h2,h3,p {margin:0}
+h1 {font:normal clamp(2.05rem,4.3vw,3.1rem)/1.08 Georgia,serif;letter-spacing:-.035em;margin:5px 0 12px}
+.intro p,.note,.hint {color:var(--sub)}
+.layout {display:grid;grid-template-columns:minmax(0,1.22fr) minmax(0,1fr);align-items:start;gap:24px}
+.sheet,.result {border-radius:18px;padding:clamp(18px,2.8vw,30px)}
+.sheet {border:1px solid var(--edge);background:var(--paper)}
+.result {background:var(--ink);color:#f7f9ee;position:sticky;top:18px;box-shadow:0 12px 32px #15363015}
+.rowhead {gap:10px;min-height:32px;flex-wrap:wrap}
+h2 {font-size:1.27rem;font-weight:680;letter-spacing:-.025em}
+h3 {font-size:.99rem;font-weight:700;letter-spacing:-.01em;margin-bottom:10px}
+.index {font-weight:600;font-size:.74rem;letter-spacing:.06em;margin-right:10px;vertical-align:2px}
+.group {margin-top:18px;border-top:1px solid var(--edge);padding-top:16px}
+.presets {margin-top:12px;gap:8px;flex-wrap:wrap}
+.chips {gap:6px;flex-wrap:wrap}
+.chips button,.reset {border:1px solid #a1b4ad;border-radius:7px;min-height:38px;padding:4px 11px;font-size:.83rem;font-weight:620}
+.chips button[aria-pressed="true"] {background:#e5f2e9;color:#005245;border-color:#40806f}
+.chips button:hover,.reset:hover {background:#edf4ec}
+.reset {border-color:var(--edge)}
+.fields {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.three {grid-template-columns:repeat(3,minmax(0,1fr))}
+.field {display:flex;flex-direction:column;justify-content:flex-end;color:var(--sub);gap:5px;font-size:.86rem}
+.wrap {border:1px solid #899e96;border-radius:8px;display:flex;align-items:center;overflow:hidden;padding:0 10px;background:white;min-height:44px}
+.wrap:focus-within {outline:3px solid #007468;outline-offset:2px}
+.wrap input {min-width:0;width:100%;border:0;background:none;color:var(--ink);font-size:1rem;font-weight:620;text-align:right;padding:5px 0;outline:none;font-variant-numeric:tabular-nums}
+.wrap .unit {font-size:.85rem;font-weight:580;white-space:nowrap}
+.wrap .suffix {padding-left:6px}
+.invalid {border-color:var(--rust);background:#fff2eb}
+.error {background:#fceade;color:#7b2d18;border-left:3px solid var(--rust);padding:10px 14px;margin-top:14px;font-size:.91rem}
+.note,.hint {font-size:.85rem}
+.hint {margin-top:10px}
+.jump {display:none;color:var(--sea);font-weight:650;border:0;text-decoration:underline;text-underline-offset:3px}
+.outlabel {color:#dde8de;font-weight:600}
+.hero {display:block;font-size:clamp(2rem,4.4vw,3.5rem);font-weight:620;letter-spacing:-.045em;line-height:1.14;margin:7px 0;color:var(--lime);overflow-wrap:anywhere}
+.hero.long {font-size:clamp(1.12rem,2.48vw,1.9rem)}
+.negative,.warn {color:var(--coral)!important}
+.detail {color:#c4d6d0;font-size:.84rem}
+.result,.wrap {font-variant-numeric:tabular-nums}
+.ledger {border-top:1px solid #476160;padding-top:15px;margin-top:18px}
+.row,.data {gap:15px;margin-bottom:8px;line-height:1.35}
+.row {font-size:.98rem;font-weight:650}
+.data {color:#dce7e1;font-size:.9rem}
+.data strong,.row strong {color:#fffefa;text-align:right;flex-shrink:0;overflow-wrap:anywhere;max-width:54%}
+.data strong {font-weight:580}
+.track,.split {background:#365354;border-radius:5px;height:8px;overflow:hidden;margin:10px 0 16px}
+.track i,.split i {display:block;height:100%}
+.c1 {background:var(--lime)}
+.c2 {background:var(--mint)}
+.c3 {background:var(--coral)}
+.split {display:flex;height:15px;margin:4px 0 20px}
+.split i {flex-shrink:0}
+.dot {display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:8px}
+.callout {border-radius:10px;background:#244545;color:#eff7eb;padding:13px 15px;font-size:.91rem;margin-top:17px}
+.check {display:flex;align-items:center;font-size:.9rem;line-height:1.32;gap:10px;min-height:36px;cursor:pointer;padding:5px 0}
+.check input {accent-color:var(--sea);height:18px;width:18px;flex-shrink:0;margin:0}
+.stop {color:var(--rust)}
+.stop input {accent-color:var(--rust)}
+#state {font-size:1.15rem;margin:5px 0;color:var(--lime)}
+.sr {position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
+.foot {border-top:1px solid var(--edge);margin:28px 0;padding-top:16px;color:var(--sub);font-size:.83rem}
+.empty {font-size:1.03rem}
+@media(max-width:880px) {
+  .scope {display:none}
+  .bar {min-height:66px}
+  .layout {gap:14px}
+  .fields {gap:8px}
+}
+@media(max-width:760px) {
+  .layout {grid-template-columns:1fr}
+  .bar {flex-wrap:wrap;gap:6px;padding-top:12px}
+  nav {min-height:45px;width:100%;gap:13px}
+  nav a {flex:1;text-align:center;font-size:.91rem}
+  .intro {margin:24px 0 18px}
+  .intro p {font-size:.94rem}
+  .result {position:static;scroll-margin-top:15px}
+  .jump {display:inline-flex;align-items:center;min-height:44px;max-width:100%;padding:0;gap:5px;flex-wrap:wrap}
+  .hero {font-size:2.4rem}
+  .check,.chips button,.reset {min-height:44px}
+}
+@media(max-width:460px) {
+  .three {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .three > :first-child {grid-column:span 2}
+  .scope {display:none}
+  .label {letter-spacing:.06em}
+  .hero {font-size:2rem}
+}
+@media(max-width:340px) {
+  .fields {grid-template-columns:1fr}
+  .three > :first-child {grid-column:span 1}
+}
+@media print {
+  .result {position:static}
+  .chips,.reset,.jump,nav {display:none}
+  .sheet,.result {break-inside:avoid;print-color-adjust:exact}
+}
+</style>
+</head>
+<body>
+<header class="mast">
+  <div class="bar shell">
+    <div class="brand">
+      <svg viewBox="0 0 40 40" aria-hidden="true">
+        <rect width="40" height="40" rx="10" fill="#006655"/>
+        <g fill="none" stroke="#e2f592" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round">
+          <path d="M6 26L20 34L34 26M9 23V16L16 7L23 14L23 23L16 27Z"/>
+          <path d="M16 7L24 11L31 18V22L23 27L16 23V19M9 16L16 20L23 14L31 18"/>
+        </g>
+      </svg>
+      Realstate SV 3D
+    </div>
+    <nav aria-label="Simuladores">
+      <a href="#operacion" aria-current="page">Operación mensual</a>
+      <a href="#comision">Reparto de comisión</a>
+    </nav>
+    <div class="scope">El Salvador &nbsp; / &nbsp; USD</div>
+  </div>
+</header>
+<main class="shell">
+<noscript><p class="error">Activa JavaScript en el navegador para usar los simuladores. Todos los cálculos se hacen en este dispositivo.</p></noscript>
+
+<section id="panel-operacion" aria-labelledby="monthtitle">
+  <div class="intro">
+    <div class="label">Escenario 01 &nbsp; / &nbsp; 30 días &nbsp; / &nbsp; USD</div>
+    <h1 id="monthtitle">¿Cuánto deja el piloto?</h1>
+    <p>Compara ingresos por planes y capturas 360°. Cada recorrido gratis genera el mismo costo que uno pagado.</p>
+    <button type="button" class="jump" data-go="rmonth">Ver saldo <span id="quick1"></span> ↓</button>
+  </div>
+  <div class="layout">
+    <div id="month" class="sheet">
+      <h2>Supuestos del mes</h2>
+      <div class="presets">
+        <span class="note">Cargar ejemplo</span>
+        <div class="chips" role="group" aria-label="Ejemplos que reemplazan los supuestos del mes">
+          <button type="button" data-case="base" aria-pressed="true">Base</button>
+          <button type="button" data-case="gift" aria-pressed="false">Una cortesía</button>
+          <button type="button" data-case="travel" aria-pressed="false">Traslado +$25</button>
+        </div>
+      </div>
+      <div class="group">
+        <h3><span class="index">01</span>Planes de agencia</h3>
+        <div class="fields three">
+          <label class="field">Agencias de pago<span class="wrap"><input id="ag" inputmode="numeric" value="2" data-unit="qty"></span></label>
+          <label class="field">Precio por plan<span class="wrap"><span class="unit">$</span><input id="plan" inputmode="decimal" value="49"></span></label>
+          <label class="field">Costo por plan<span class="wrap"><span class="unit">$</span><input id="service" inputmode="decimal" value="12"></span></label>
+        </div>
+      </div>
+      <div class="group">
+        <h3><span class="index">02</span>Capturas 360°</h3>
+        <div class="fields">
+          <label class="field">Capturas totales<span class="wrap"><input id="count" inputmode="numeric" value="4" data-unit="qty"></span></label>
+          <label class="field">De ellas, gratis<span class="wrap"><input id="free" inputmode="numeric" value="0" data-unit="qty"></span></label>
+          <label class="field">Precio por captura<span class="wrap"><span class="unit">$</span><input id="price" inputmode="decimal" value="135"></span></label>
+          <label class="field">Costo por captura<span class="wrap"><span class="unit">$</span><input id="cost" inputmode="decimal" value="85"></span></label>
+        </div>
+        <p class="hint">Incluye tiempo de trabajo, transporte, equipo, correcciones y alojamiento. El ejemplo de traslado agrega $25 a cada captura.</p>
+      </div>
+      <div class="group">
+        <h3><span class="index">03</span>Costos del proyecto</h3>
+        <div class="fields">
+          <label class="field">Fijos del mes<span class="wrap"><span class="unit">$</span><input id="fixed" inputmode="decimal" value="200"></span></label>
+          <label class="field">Inversión inicial<span class="wrap"><span class="unit">$</span><input id="initial" inputmode="decimal" value="0"></span></label>
+        </div>
+        <p class="hint">Se descuenta toda la inversión en este período. Agrega desarrollo y comercialización donde corresponda, sin duplicar costos.</p>
+      </div>
+      <p id="merror" role="alert" class="error" hidden></p>
+      <button type="button" class="jump" data-go="rmonth">Ver resultados ↓</button>
+    </div>
+    <div class="result" id="rmonth" tabindex="-1" aria-label="Resultado mensual">
+      <p id="mempty" class="empty">Completa los supuestos para calcular el saldo.</p>
+      <div id="mout" hidden>
+        <p class="outlabel">Saldo estimado del mes</p>
+        <strong class="hero" id="saldo" aria-live="polite"></strong>
+        <p class="detail">Antes de impuestos. Excluye ventas de inmuebles, comisiones y cualquier costo que no hayas ingresado.</p>
+        <div class="ledger">
+          <div class="row">Ingresos<strong id="income"></strong></div>
+          <div class="track" aria-hidden="true"><i class="c1" id="barinc"></i></div>
+          <div class="row">Costos e inversión<strong id="expense"></strong></div>
+          <div class="track" aria-hidden="true"><i class="c2" id="barcost"></i></div>
+        </div>
+        <div class="data">Aporte de los planes<strong id="planNet"></strong></div>
+        <div class="data">Aporte de las capturas, incluidas las gratis<strong id="captureNet"></strong></div>
+        <div class="data">Fijos e inversión a descontar<strong id="baseCost"></strong></div>
+        <div class="ledger">
+          <div class="data">Margen por captura pagada<strong id="margin"></strong></div>
+          <div class="data">Precio mínimo para un margen del 30 %<strong id="minimum"></strong></div>
+        </div>
+        <p class="callout" id="breakeven"></p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="panel-comision" aria-labelledby="splittitle" hidden>
+  <div class="intro">
+    <div class="label">Escenario 02 &nbsp; / &nbsp; Una venta &nbsp; / &nbsp; USD</div>
+    <h1 id="splittitle">¿Cómo se reparte la comisión?</h1>
+    <p>Ensaya un acuerdo entre dos corredores y la plataforma. Este ejercicio es independiente del saldo mensual.</p>
+    <button type="button" class="jump" data-go="rsplit">Ver comisión <span id="quick2"></span> ↓</button>
+  </div>
+  <div class="layout">
+    <div class="sheet" id="deal">
+      <div class="rowhead"><h2>Condiciones del acuerdo</h2><button class="reset" id="restore" type="button">Restablecer</button></div>
+      <div class="group">
+        <h3><span class="index">01</span>Comisión sobre la venta</h3>
+        <div class="fields">
+          <label class="field">Base acordada<span class="wrap"><span class="unit">$</span><input id="basis" inputmode="decimal" value="150000"></span></label>
+          <label class="field">Tasa acordada<span class="wrap"><input id="rate" inputmode="decimal" value="4" data-unit="pct"><span class="unit suffix">%</span></span></label>
+        </div>
+      </div>
+      <div class="group">
+        <h3><span class="index">02</span>Porcentajes de la comisión</h3>
+        <div class="fields">
+          <label class="field">Corredor A<span class="wrap"><input id="share" inputmode="decimal" value="60" data-unit="pct"><span class="unit suffix">%</span></span></label>
+          <label class="field">Plataforma<span class="wrap"><input id="portal" inputmode="decimal" value="0" data-unit="pct"><span class="unit suffix">%</span></span></label>
+        </div>
+        <p class="hint">El corredor B recibe el porcentaje restante. Mantén la plataforma en 0 % si no participa del acuerdo.</p>
+      </div>
+      <p id="derror" class="error" role="alert" hidden></p>
+      <div class="group">
+        <h3><span class="index">03</span>Simular una revisión de cierre</h3>
+        <label class="check"><input type="checkbox" class="ok">Hay acuerdo vigente con beneficiarios y reparto.</label>
+        <label class="check"><input type="checkbox" class="ok">Se verificó el hito de cierre con evidencia externa.</label>
+        <label class="check"><input type="checkbox" class="ok">El obligado confirmó que dispone de fondos.</label>
+        <label class="check"><input type="checkbox" class="ok">Dos responsables distintos aprobaron el cálculo.</label>
+        <label class="check stop"><input id="dispute" type="checkbox">Hay una disputa abierta.</label>
+        <label class="check stop"><input id="duplicate" type="checkbox">Esta liquidación ya fue pagada.</label>
+        <p class="hint">Al cambiar cifras se borran las aprobaciones simuladas. Los bloqueos permanecen hasta que los quites.</p>
+      </div>
+      <button type="button" class="jump" data-go="rsplit">Ver reparto ↓</button>
+    </div>
+    <div class="result" id="rsplit" tabindex="-1" aria-label="Resultado del reparto">
+      <p id="dempty" class="empty">Completa el acuerdo para calcular la comisión.</p>
+      <div id="dout" hidden>
+        <p class="outlabel">Comisión bruta a repartir</p>
+        <strong class="hero" id="gross" aria-live="polite"></strong>
+        <p class="detail">Excluye impuestos, retenciones y costos bancarios. Cada porcentaje es un supuesto negociable.</p>
+        <div class="ledger">
+          <div class="split" aria-hidden="true"><i class="c1" id="bar0"></i><i class="c2" id="bar1"></i><i class="c3" id="bar2"></i></div>
+          <div class="data"><span><i class="dot c1"></i>Corredor A · <span id="pct0"></span></span><strong id="sum0"></strong></div>
+          <div class="data"><span><i class="dot c2"></i>Corredor B · <span id="pct1"></span></span><strong id="sum1"></strong></div>
+          <div class="data"><span><i class="dot c3"></i>Plataforma · <span id="pct2"></span></span><strong id="sum2"></strong></div>
+          <p class="detail">Los centavos sobrantes se asignan a las mayores fracciones. En empate, el orden es A, B y plataforma.</p>
+        </div>
+        <div class="ledger" aria-live="polite">
+          <span class="label">Control simulado</span>
+          <h2 id="state"></h2><p id="why" class="detail"></p>
+        </div>
+        <p class="callout">El simulador no verifica documentos, registra contratos en blockchain ni transfiere dinero.</p>
+      </div>
+    </div>
+  </div>
+</section>
+<footer class="foot">Ejemplos hipotéticos en USD. Ingresa cifras sin separadores de miles y usa punto o coma para los decimales. Los cálculos se hacen en tu navegador. No se envían datos ni se guardan escenarios.</footer>
+</main>
+<script>
+'use strict';
+
+// USD in cents and percentages in basis points. Bounds keep integer
+// intermediate values (including products) below Number.MAX_SAFE_INTEGER.
+function parseField(raw, unit) {
+  const value = raw.trim();
+  if (unit === 'qty') {
+    return /^\d{1,5}$/.test(value) && Number(value) <= 10000 ? Number(value) : null;
+  }
+  const match = /^(\d{1,8})(?:[.,](\d{1,2}))?$/.exec(value);
+  if (!match) return null;
+  const result = 100 * Number(match[1]) + Number((match[2] || '').padEnd(2, '0'));
+  return unit === 'pct' && result > 10000 ? null : result;
+}
+
+function monthly(x) {
+  const paid = x.count - x.free;
+  const base = x.fixed + x.initial;
+  const revenue = x.ag * x.plan + paid * x.price;
+  const expense = base + x.ag * x.service + x.count * x.cost;
+  const planNet = x.ag * (x.plan - x.service);
+  const unitNet = x.price - x.cost;
+  const captureNet = paid * unitNet - x.free * x.cost;
+  const need = base + x.free * x.cost - planNet;
+  return {
+    paid, base, revenue, expense, planNet, unitNet, captureNet,
+    balance: revenue - expense,
+    margin: x.price > 0 ? unitNet / x.price * 100 : null,
+    minimum: Math.max(1, Math.ceil(x.cost * 100 / 70)),
+    threshold: unitNet > 0 ? Math.max(0, Math.ceil(need / unitNet)) : null
+  };
+}
+
+function allocation(x) {
+  const total = Math.floor((x.basis * x.rate + 5000) / 10000);
+  const weights = [x.share, 10000 - x.share - x.portal, x.portal];
+  const values = weights.map(w => Math.floor(total * w / 10000));
+  const excess = total - values.reduce((a, b) => a + b, 0);
+  const order = [0, 1, 2].sort((a, b) =>
+    ((total * weights[b]) % 10000) - ((total * weights[a]) % 10000) || a - b);
+  for (let k = 0; k < excess; k++) values[order[k]]++;
+  return {total, weights, values};
+}
+
+function review(total, confirmations, dispute, duplicate) {
+  if (duplicate) return ['Bloqueado por pago previo', 'Una liquidación se concilia una sola vez.'];
+  if (dispute) return ['Bloqueado por disputa', 'La controversia debe resolverse antes de volver a revisar el caso.'];
+  if (!total) return ['Sin importe a repartir', 'Revisa la base, la tasa y el redondeo a centavos.'];
+  if (confirmations < 4) return ['Revisión incompleta', confirmations + ' de 4 comprobaciones marcadas en el ejemplo.'];
+  return ['Revisión simulada completa', 'El ejercicio termina aquí. Para un pago real se requiere validar de forma independiente el expediente y los permisos.'];
+}
+
+function mount() {
+  const byId = id => document.getElementById(id);
+  const set = (id, value) => { byId(id).textContent = value; };
+  const all = selector => Array.from(document.querySelectorAll(selector));
+  const usd = new Intl.NumberFormat('en-US', {style:'currency',currency:'USD'});
+  const num = new Intl.NumberFormat('en-US', {maximumFractionDigits:2});
+  const money = cents => usd.format(cents / 100);
+  const percent = value => num.format(value) + ' %';
+  const presets = all('[data-case]');
+  const checks = all('#deal .ok');
+  const errorText = {
+    qty: 'Usa cantidades enteras de 0 a 10000.',
+    pct: 'Usa porcentajes entre 0 y 100 con hasta dos decimales.',
+    usd: 'Completa los importes de 0 a 99999999.99, sin separadores de miles y con hasta dos decimales.'
+  };
+
+  function read(panel, group) {
+    const values = {};
+    const errors = new Set();
+    const inputs = all('#' + panel + ' input[inputmode]');
+    function invalidate(input, msg) {
+      errors.add(msg);
+      input.setAttribute('aria-invalid', 'true');
+      input.setAttribute('aria-describedby', group + 'error');
+      input.parentElement.classList.add('invalid');
+    }
+    for (const input of inputs) {
+      const unit = input.dataset.unit || 'usd';
+      const value = parseField(input.value, unit);
+      input.removeAttribute('aria-invalid');
+      input.removeAttribute('aria-describedby');
+      input.parentElement.classList.remove('invalid');
+      if (value === null) invalidate(input, errorText[unit]);
+      else values[input.id] = value;
+    }
+    if (values.free > values.count) invalidate(byId('free'), 'Las capturas gratis no pueden superar el total.');
+    if (values.share + values.portal > 10000) {
+      for (const id of ['share','portal']) invalidate(byId(id), 'El corredor A y la plataforma no pueden sumar más del 100 %.');
+    }
+    byId(group + 'error').hidden = !errors.size;
+    set(group + 'error', Array.from(errors).join(' '));
+    byId(group + 'out').hidden = Boolean(errors.size);
+    byId(group + 'empty').hidden = !errors.size;
+    return errors.size ? null : values;
+  }
+
+  function headline(id, quick, val) {
+    const amount = money(val);
+    set(id, amount);
+    set(quick, amount);
+    byId(id).classList.toggle('negative', val < 0);
+    byId(id).classList.toggle('long', amount.length > 11);
+  }
+
+  function breakeven(r) {
+    if (r.unitNet < 0) return 'Cada captura pagada reduce el saldo en ' + money(-r.unitNet) + '. Revisa el precio o el costo.';
+    if (r.unitNet === 0) return 'Cada captura pagada cubre solo su costo directo. Los planes deben cubrir los demás gastos.';
+    if (r.threshold === 0) return 'Los planes ya cubren los gastos fijos, la inversión y las cortesías ingresadas.';
+    const unit = r.threshold === 1 ? ' captura pagada' : ' capturas pagadas';
+    const missing = r.threshold - r.paid;
+    const note = missing <= 0 ? 'Ya alcanzas ese volumen.' : missing === 1 ? 'Falta una.' : 'Faltan ' + num.format(missing) + '.';
+    return 'Con estos planes y cortesías, necesitas ' + num.format(r.threshold) + unit + ' en total para cubrir el mes. ' + note;
+  }
+
+  function showMonth() {
+    const data = read('month','m');
+    if (!data) return set('quick1', '');
+    const r = monthly(data);
+    headline('saldo','quick1',r.balance);
+    const lines = {income:r.revenue,expense:r.expense,planNet:r.planNet,captureNet:r.captureNet,baseCost:r.base,minimum:r.minimum};
+    for (const [id, value] of Object.entries(lines)) set(id, money(value));
+    const max = Math.max(r.revenue,r.expense,1);
+    byId('barinc').style.width = 100 * r.revenue / max + '%';
+    byId('barcost').style.width = 100 * r.expense / max + '%';
+    const below = r.margin !== null && r.margin < 30;
+    set('margin', r.margin === null ? 'Sin precio' : below && r.margin >= 29.995 ? '< 30 %' : percent(r.margin));
+    byId('margin').classList.toggle('warn', below);
+    set('breakeven', breakeven(r));
+  }
+
+  function showDeal() {
+    const data = read('deal','d');
+    if (!data) return set('quick2', '');
+    const r = allocation(data);
+    headline('gross','quick2',r.total);
+    r.weights.forEach((w, i) => {
+      byId('bar'+i).style.width = (w / 100) + '%';
+      set('pct'+i, percent(w / 100));
+      set('sum'+i, money(r.values[i]));
+    });
+    const disputed = byId('dispute').checked;
+    const paid = byId('duplicate').checked;
+    const count = checks.filter(c => c.checked).length;
+    const result = review(r.total, count, disputed, paid);
+    set('state', result[0]);
+    set('why', result[1]);
+    byId('state').classList.toggle('warn', disputed || paid || !r.total || count < 4);
+  }
+
+  function selectCase(name) {
+    for (const preset of presets) preset.setAttribute('aria-pressed', String(preset.dataset.case === name));
+  }
+  function defaults(panel) {
+    for (const input of all('#' + panel + ' input[inputmode]')) input.value = input.defaultValue;
+  }
+  for (const preset of presets) preset.addEventListener('click', () => {
+    const name = preset.dataset.case;
+    defaults('month');
+    if (name === 'gift') byId('free').value = '1';
+    if (name === 'travel') byId('cost').value = '110';
+    selectCase(name);
+    showMonth();
+  });
+  byId('month').addEventListener('input', () => {selectCase(''); showMonth();});
+  byId('deal').addEventListener('input', event => {
+    if (event.target.type !== 'checkbox') checks.forEach(c => { c.checked = false; });
+    showDeal();
+  });
+  byId('restore').addEventListener('click', () => {
+    defaults('deal');
+    all('#deal input[type="checkbox"]').forEach(c => { c.checked = false; });
+    showDeal();
+  });
+  for (const b of all('[data-go]')) b.addEventListener('click', () => {
+    const target = byId(b.dataset.go);
+    target.focus();
+    target.scrollIntoView({block:'start'});
+  });
+
+  function navigate() {
+    const view = location.hash === '#comision' ? 'comision' : 'operacion';
+    for (const a of all('nav a')) {
+      const name = a.getAttribute('href').slice(1);
+      byId('panel-' + name).hidden = name !== view;
+      if (name === view) a.setAttribute('aria-current','page');
+      else a.removeAttribute('aria-current');
+    }
+    document.title = (view === 'operacion' ? 'Economía del piloto' : 'Reparto de comisión') + ' · Realstate SV 3D';
+  }
+  window.addEventListener('hashchange', navigate);
+  window.addEventListener('pageshow', () => {
+    if (all('#month input').some(i => i.value !== i.defaultValue)) selectCase('');
+    checks.forEach(c => { c.checked = false; });
+    showMonth();
+    showDeal();
+    navigate();
+  });
+  showMonth();
+  showDeal();
+  navigate();
+}
+mount();
+</script>
+</body>
+</html>
