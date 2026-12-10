@@ -1,0 +1,99 @@
+import { createServer } from 'node:http';
+import { createReadStream, statSync } from 'node:fs';
+import { join, extname } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { isIP } from 'node:net';
+import { readSettings, root } from './app/config.mjs';
+import { page } from './app/pagina.mjs';
+import { openRecords, PublicError, saveEntry, slotsFor, validateEntry } from './app/registro.mjs';
+
+const staticNames = new Map(['casa.css','casa.js','visor.js'].map(f => ['/' + f, join(root,'public',f)]));
+const mime = {'.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.png':'image/png'};
+const privateHeaders = {'Cache-Control':'no-store'};
+function json(res,status,data) {
+  res.writeHead(status, {'Content-Type':'application/json; charset=utf-8', ...privateHeaders});
+  res.end(JSON.stringify(data));
+}
+async function body(req) {
+  if (req.headers['content-type']?.split(';')[0] !== 'application/json') throw new PublicError(415,'Envía los datos desde el formulario.');
+  if (Number(req.headers['content-length']) > 8192) throw new PublicError(413,'Solicitud demasiado grande.');
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of req) {
+    bytes += chunk.length;
+    if (bytes > 8192) throw new PublicError(413,'Solicitud demasiado grande.');
+    chunks.push(chunk);
+  }
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+  catch { throw new PublicError(400,'No se pudieron leer los datos.'); }
+}
+function rateLimit() {
+  const buckets = new Map();
+  let nextSweep = 0;
+  return key => {
+    const now = Date.now();
+    if (now >= nextSweep) {
+      for (const [addr,bucket] of buckets) if (bucket.until <= now) buckets.delete(addr);
+      nextSweep = now + 60000;
+    }
+    let bucket = buckets.get(key);
+    if (!bucket || bucket.until <= now) {
+      bucket = {count:0,until:now+15*60000}; buckets.set(key,bucket);
+    }
+    if (++bucket.count > 12) throw new PublicError(429,'Hay varias solicitudes recientes. Intenta en 15 minutos.');
+  };
+}
+
+export function createApp(settings = readSettings(), {clock = () => new Date()} = {}) {
+  const db = openRecords(settings);
+  const {house,media} = settings;
+  const html = page(settings);
+  const limit = rateLimit();
+  const server = createServer(async (req,res) => {
+    res.setHeader('X-Content-Type-Options','nosniff');
+    res.setHeader('Referrer-Policy','strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy','xr-spatial-tracking=(self), camera=(), microphone=(), geolocation=()');
+    res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+    try {
+      const path = new URL(req.url,settings.origin).pathname;
+      if (req.method === 'GET' || req.method === 'HEAD') {
+        if (path === '/') { res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-cache'}); return res.end(req.method === 'HEAD' ? undefined : html); }
+        if (path === '/salud') return json(res,200,{estado:'ok'});
+        if (path === '/api/horarios') return json(res,200,{zona:'America/El_Salvador', duracion:house.visitas.duracionMin, horarios:slotsFor(db,house,clock())});
+        if (path === '/api/recorrido') return json(res,200,{ambientes:house.ambientes});
+        const file = staticNames.get(path) || media.get(path);
+        if (!file) throw new PublicError(404,'Página no encontrada.');
+        const size = statSync(file).size;
+        res.writeHead(200,{'Content-Type':mime[extname(file).toLowerCase()], 'Content-Length':size,'Cache-Control':media.has(path)?'public, max-age=300':'no-cache'});
+        if (req.method === 'HEAD') return res.end();
+        createReadStream(file).on('error',()=>res.destroy()).pipe(res);
+        return;
+      }
+      if (req.method !== 'POST' || path !== '/api/solicitudes') throw new PublicError(404,'Página no encontrada.');
+      const origin = req.headers.origin;
+      const localDev = house.demostracion && settings.origin.startsWith('http://') && origin && /^http:\/\/(?:localhost|127\.0\.0\.1)(:\d{1,5})?$/.test(origin) && new URL(origin).host === req.headers.host;
+      if ((origin && origin !== settings.origin && !localDev) || req.headers['sec-fetch-site'] === 'cross-site') throw new PublicError(403,'Abre el formulario desde la ficha de la casa.');
+      const peer = settings.proxy && isIP(req.headers['x-real-ip'] || '') ? req.headers['x-real-ip'] : req.socket.remoteAddress;
+      limit(peer);
+      const entry = validateEntry(await body(req));
+      const result = saveEntry(db,house,entry,clock());
+      return json(res,result.repetida ? 200 : 201,result);
+    } catch (err) {
+      if (res.headersSent) return res.end();
+      if (!(err instanceof PublicError)) console.error('Error de servicio:',err.code || err.name);
+      if (err.status === 429) res.setHeader('Retry-After','900');
+      json(res,err instanceof PublicError ? err.status : 500,{error:err instanceof PublicError ? err.message : 'No se pudo completar la solicitud. Intenta de nuevo.'});
+    }
+  });
+  server.headersTimeout = 15000;
+  server.requestTimeout = 20000;
+  server.on('close',()=>db.close());
+  return server;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const settings = readSettings();
+  const server = createApp(settings);
+  server.listen(settings.port,settings.host,()=> console.log('Casa Abierta · ' + settings.origin + (settings.house.demostracion?' · muestra':' · publicación real')));
+  for (const signal of ['SIGTERM','SIGINT']) process.on(signal,()=>server.close());
+}

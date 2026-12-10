@@ -1,0 +1,22 @@
+{
+  "demostracion": true,
+  "titulo": "Una casa abierta al jardín",
+  "zona": "El Salvador",
+  "descripcion": "Recorre la sala, mira hacia el jardín y elige cuándo te gustaría conocer la casa en persona.",
+  "responsable": "Propietario de muestra",
+  "correoContacto": "",
+  "precioUSD": null,
+  "detalles": [],
+  "portada": "/media/muestra/portada.jpg",
+  "imagenSocial": "/media/muestra/compartir.jpg",
+  "ambientes": [
+    { "nombre": "Sala y jardín", "panorama": "/media/muestra/sala.jpg", "foto": "/media/muestra/portada.jpg", "rumbo": 0 }
+  ],
+  "visitas": {
+    "duracionMin": 45,
+    "anticipacionHoras": 24,
+    "diasVisibles": 21,
+    "semanal": { "3": ["16:00"], "6": ["09:00", "10:00", "11:00"] },
+    "fechasBloqueadas": []
+  }
+}

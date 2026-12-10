@@ -1,0 +1,134 @@
+const el = id => document.getElementById(id);
+const form = el('lead');
+const slot = el('horario');
+let scheduleSerial = 0;
+let lastSubmission = null;
+let calendarURL;
+const svDate = new Intl.DateTimeFormat('es-SV',{dateStyle:'full',timeStyle:'short',timeZone:'America/El_Salvador'});
+const params = new URLSearchParams(location.search);
+const origen = {};
+for (const key of ['utm_source','utm_medium','utm_campaign','utm_content']) {
+  const value=params.get(key);
+  if (value && /^[a-z0-9_-]{1,80}$/i.test(value)) origen[key]=value;
+}
+
+async function get(url) {
+  const response = await fetch(url,{headers:{Accept:'application/json'}});
+  if (!response.ok) throw new Error('No se pudo cargar la información.');
+  return response.json();
+}
+async function refreshSlots() {
+  const request = ++scheduleSerial;
+  slot.disabled=true;
+  slot.replaceChildren(new Option('Cargando horarios…',''));
+  try {
+    const data=await get('/api/horarios');
+    if (request !== scheduleSerial) return;
+    slot.replaceChildren(new Option('Selecciona un horario',''));
+    for (const item of data.horarios) slot.add(new Option(svDate.format(new Date(item.inicio)),item.id));
+    slot.disabled=!data.horarios.length;
+    el('slot-info').textContent=data.horarios.length ? 'Hora de El Salvador · ' + data.duracion + ' minutos.' : 'Los horarios están ocupados. Elige «Que me contacten» para coordinar otra fecha.';
+  } catch {
+    if (request !== scheduleSerial) return;
+    slot.replaceChildren(new Option('Horarios sin conexión',''));
+    el('slot-info').textContent='No pudimos obtener horarios. Vuelve a elegir «Agendar visita» o solicita contacto.';
+  }
+}
+function modeChanged() {
+  const booking=form.elements.tipo.value==='visita';
+  el('slotbox').hidden=!booking;
+  slot.required=booking;
+  el('submit').textContent=booking?'Reservar visita presencial':'Solicitar contacto';
+  el('form-msg').textContent='';
+  if (booking) refreshSlots();
+  else scheduleSerial++;
+}
+form.querySelectorAll('[name=tipo]').forEach(radio=>radio.addEventListener('change',modeChanged));
+document.querySelectorAll('[data-book]').forEach(link=>link.addEventListener('click',()=>{
+  form.hidden=false; el('success').hidden=true; form.elements.tipo.value='visita'; modeChanged();
+}));
+el('share').addEventListener('click',async()=>{
+  const url=new URL('/',location.origin);
+  url.search=new URLSearchParams({utm_source:'compartido',utm_medium:'referido',utm_campaign:'casa'}).toString();
+  try {
+    if (navigator.share) { await navigator.share({title:document.title,url:url.href}); return; }
+    await navigator.clipboard.writeText(url.href);
+    el('share-info').textContent='Enlace copiado para compartir.';
+  } catch (e) {
+    if (e.name==='AbortError') return;
+    const anchor=document.createElement('a'); anchor.textContent=url.href; anchor.href=url.href;
+    el('share-info').replaceChildren('Copia este enlace para compartir la casa. ',anchor);
+  }
+});
+
+function calendarLink(result) {
+  if (calendarURL) URL.revokeObjectURL(calendarURL);
+  el('calendar').replaceChildren();
+  if (!result.horario || result.estado!=='reservada') return;
+  const start = new Date(result.horario+':00-06:00');
+  const end = new Date(start.valueOf()+result.duracion*60000);
+  const stamp = date => date.toISOString().replace(/[-:]/g,'').replace(/\.\d{3}/,'');
+  const lines=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Casa Abierta//Visita//ES','BEGIN:VEVENT','UID:'+result.referencia+'@casa-abierta','DTSTAMP:'+stamp(new Date()),'DTSTART:'+stamp(start),'DTEND:'+stamp(end),'SUMMARY:Visita presencial a la casa','END:VEVENT','END:VCALENDAR',''];
+  calendarURL=URL.createObjectURL(new Blob([lines.join('\r\n')],{type:'text/calendar;charset=utf-8'}));
+  const a=document.createElement('a'); a.href=calendarURL; a.download='visita.ics'; a.textContent='Añadir a mi calendario'; el('calendar').append(a);
+}
+function newId() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const b=crypto.getRandomValues(new Uint8Array(16));
+  b[6]=(b[6]&15)|64; b[8]=(b[8]&63)|128;
+  const h=Array.from(b,n=>n.toString(16).padStart(2,'0')).join('');
+  return [h.slice(0,8),h.slice(8,12),h.slice(12,16),h.slice(16,20),h.slice(20)].join('-');
+}
+form.addEventListener('submit',async event=>{
+  event.preventDefault();
+  const button=el('submit');
+  if (button.disabled || !form.reportValidity()) return;
+  const f=form.elements;
+  if (f.tipo.value==='visita' && (!slot.value || slot.disabled)) {
+    el('form-msg').textContent='Elige un horario disponible o solicita contacto.'; return;
+  }
+  const data={tipo:f.tipo.value,nombre:f.nombre.value,correo:f.correo.value,movil:f.movil.value,
+    horario:f.tipo.value==='visita'?slot.value:null,autorizo:f.autorizo.checked,aviso:f.autorizo.value,empresa:f.empresa.value,origen};
+  const fingerprint=JSON.stringify(data);
+  if (!lastSubmission || fingerprint!==lastSubmission.fingerprint) lastSubmission={fingerprint,id:newId()};
+  button.disabled=true; el('form-msg').textContent='Enviando…';
+  try {
+    const response=await fetch('/api/solicitudes',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...data,solicitud:lastSubmission.id})});
+    const result=await response.json();
+    if (!response.ok) {
+      if (response.status===409 && data.tipo==='visita') await refreshSlots();
+      throw new Error(result.error || 'No se pudo enviar. Intenta de nuevo.');
+    }
+    const booked=result.estado==='reservada';
+    el('thanks').textContent=booked?'Tu visita está reservada.':result.estado==='cancelada'?'Esta reserva está cancelada.':'Recibimos tus datos.';
+    const message=booked?svDate.format(new Date(result.horario+':00-06:00'))+' (hora de El Salvador). El propietario te contactará para acordar el punto de encuentro.':
+      result.estado==='cancelada'?'Puedes elegir otro horario.':'El propietario podrá contactarte sobre esta casa.';
+    el('receipt').textContent=message+' Referencia '+result.referencia.slice(0,8).toUpperCase()+'.';
+    calendarLink(result); form.reset(); form.hidden=true; el('success').hidden=false; el('success').focus(); lastSubmission=null; el('form-msg').textContent='';
+  } catch (err) {
+    el('form-msg').textContent=err instanceof TypeError?'Se interrumpió la conexión. Reintenta con los mismos datos para comprobar tu solicitud.':err.message;
+  } finally { button.disabled=false; }
+});
+el('again').addEventListener('click',()=>{el('success').hidden=true;form.hidden=false;modeChanged();form.elements.nombre.focus();});
+
+let viewer, manifest;
+async function attachViewer() {
+  el('launch').disabled=true; el('tour-msg').textContent='Abriendo panorama…';
+  try {
+    manifest ||= await get('/api/recorrido');
+    const mod=await import('/visor.js');
+    if (!viewer) viewer=await mod.startViewer(manifest.ambientes);
+    await viewer.open(Number(el('scene').value));
+  } catch {
+    el('tour-msg').textContent='Puedes ver las fotos y agendar tu visita. Para 360° prueba el navegador del teléfono.';
+  } finally { el('launch').disabled=false; }
+}
+el('launch').addEventListener('click',attachViewer);
+el('scene').addEventListener('change',async()=>{
+  const index=Number(el('scene').value);
+  try {
+    manifest ||= await get('/api/recorrido');
+    const entry=manifest.ambientes[index]; el('backdrop').src=entry.foto; el('backdrop').alt=entry.nombre; el('scene-tag').textContent=entry.nombre;
+    if (viewer?.isOpen()) await viewer.open(index);
+  } catch {el('tour-msg').textContent='No se pudo abrir este ambiente. Vuelve a intentarlo.';}
+});

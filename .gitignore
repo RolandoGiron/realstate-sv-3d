@@ -1,0 +1,10 @@
+/data/
+/capturas/
+.env
+__pycache__/
+*.pyc
+node_modules/
+/media/propia/*
+!/media/propia/.gitkeep
+/campana/propia/
+config/propia.json

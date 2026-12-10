@@ -1,0 +1,14 @@
+*
+!app/
+!app/**
+!public/
+!public/**
+!tools/
+!tools/gestionar.mjs
+!media/
+!media/muestra/
+!media/muestra/**
+!config/
+!config/muestra.json
+!server.mjs
+!package.json

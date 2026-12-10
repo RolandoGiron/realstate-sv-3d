@@ -1,0 +1,64 @@
+import { consentText, consentVersion } from './config.mjs';
+
+const entities = {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'};
+export const esc = value => String(value ?? '').replace(/[&<>"']/g, letter => entities[letter]);
+export function page({house,origin}) {
+  const title = esc(house.titulo);
+  const preview = house.demostracion ? 'Demostración · ' : '';
+  const photo = esc(house.portada);
+  const privacy = house.correoContacto ? ` Puedes consultar o solicitar la eliminación de tus datos en <a href="mailto:${esc(house.correoContacto)}">${esc(house.correoContacto)}</a>.` : ' En esta demostración usa datos ficticios.';
+  const price = house.precioUSD ? new Intl.NumberFormat('es-SV',{style:'currency',currency:'USD',maximumFractionDigits:0}).format(house.precioUSD) : '';
+  return `<!doctype html><html lang="es-SV"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${preview}${title} · Casa Abierta</title><meta name="description" content="${esc(house.descripcion)}">
+${house.demostracion ? '<meta name="robots" content="noindex,nofollow">' : ''}
+<link rel="canonical" href="${esc(origin)}/"><meta property="og:type" content="website"><meta property="og:locale" content="es_LA">
+<meta property="og:url" content="${esc(origin)}/"><meta property="og:title" content="${preview}${title}">
+<meta property="og:description" content="${esc(house.descripcion)}"><meta property="og:image" content="${esc(origin + house.imagenSocial)}">
+<meta property="og:image:alt" content="${preview}${title}"><meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#213d33"><link rel="stylesheet" href="/casa.css"><script type="module" src="/casa.js"></script></head><body>
+<a class="skip" href="#visita">Ir a contacto y visitas</a>
+<header><div class="wrap top"><a class="brand" href="#inicio"><i class="brand-mark" aria-hidden="true"></i>Casa Abierta</a>
+<nav aria-label="Navegación"><a href="#recorrido">Recorrido</a><a href="#visita">Visitas</a><button class="share" id="share" type="button">Compartir <span aria-hidden="true">↗</span></button></nav></div></header>
+<main id="inicio"><section class="hero" aria-labelledby="title">
+<img fetchpriority="high" class="hero-photo" src="${photo}" alt="${house.demostracion?'Interior de una casa de muestra':title}">
+<div class="shade"></div><div class="wrap hero-inner">
+<p class="hero-meta">${house.demostracion?'Casa de muestra':'Casa en venta'} <span></span> ${esc(house.zona)}</p>
+<h1 id="title">${title}</h1><p class="hero-description">${esc(house.descripcion)}</p>
+<div class="buttons"><a class="button light" href="#recorrido">Ver recorrido 360° <span aria-hidden="true">↓</span></a><a class="button outline-light" data-book href="#visita">Agendar una visita</a></div>
+</div></section>
+<div id="share-info" class="wrap" role="status"></div>
+${price || house.detalles.length ? `<div class="wrap facts">${price?'<strong>'+esc(price)+'</strong>':''}${house.detalles.map(d=>'<span>'+esc(d)+'</span>').join('')}</div>`:''}
+<section class="wrap tour-section" id="recorrido" aria-labelledby="tourtitle">
+<div class="section-head"><div><p class="kicker">Recorrido virtual</p><h2 id="tourtitle">Mira a tu alrededor.</h2></div>
+<p>Arrastra para mirar desde cada punto. También puedes abrir el recorrido en el navegador de tu Meta Quest.</p></div>
+<div class="tour" id="tour" tabindex="-1">
+<img id="backdrop" src="${esc(house.ambientes[0].foto)}" loading="lazy" alt="${esc(house.ambientes[0].nombre)}">
+<canvas id="pano" aria-label="Panorama interactivo. Usa las flechas para mirar." tabindex="0" hidden></canvas>
+<span class="scene-tag" id="scene-tag">${esc(house.ambientes[0].nombre)}</span>
+<button class="launch" id="launch" type="button"><span aria-hidden="true">▷</span> Abrir en 360°</button>
+<div class="tour-tools" id="tour-tools" hidden><button id="left" type="button" aria-label="Girar a la izquierda">←</button><button id="right" type="button" aria-label="Girar a la derecha">→</button><button id="reset-view" type="button">Centrar</button><button id="vr" type="button" hidden>Entrar en VR</button><button id="close-view" type="button">Cerrar</button></div></div>
+<div class="scene-foot"><label>Ambiente <select id="scene">${house.ambientes.map((s,i)=>`<option value="${i}">${esc(s.nombre)}</option>`).join('')}</select></label><span id="tour-msg" role="status"></span></div>
+</section>
+<section class="contact" id="visita" aria-labelledby="visittitle"><div class="wrap contact-grid">
+<div class="contact-copy"><p class="kicker">Contacto directo</p><h2 id="visittitle">Conócela en persona.</h2>
+<p>Elige un horario o deja tus datos para que el propietario te contacte sobre esta casa.</p>
+<p class="location">${esc(house.zona)}<br><small>El propietario comparte el punto de encuentro en privado.</small></p>
+${house.demostracion?'<p class="demo-note">Ficha de demostración. Usa datos ficticios para probar el formulario y la agenda.</p>':''}</div>
+<div class="card"><form id="lead"><fieldset class="modes"><legend>¿Cómo prefieres continuar?</legend>
+<label><input type="radio" name="tipo" value="contacto" checked> Que me contacten</label><label><input type="radio" name="tipo" value="visita"> Agendar visita</label></fieldset>
+<div id="slotbox" hidden><label class="field">Horario en El Salvador<select name="horario" id="horario"><option value="">Selecciona un horario</option></select></label>
+<p class="fine" id="slot-info" role="status">Visitas de ${house.visitas.duracionMin} minutos.</p></div>
+<label class="field">Nombre<input name="nombre" autocomplete="name" required minlength="2" maxlength="100" placeholder="Tu nombre"></label>
+<label class="field">Correo electrónico<input type="email" name="correo" autocomplete="email" required maxlength="254" placeholder="tu@correo.com"></label>
+<label class="field">Móvil con código de país<input type="tel" name="movil" autocomplete="tel" required maxlength="36" placeholder="+503 7000 0000"></label>
+<label class="trap" aria-hidden="true">Empresa<input name="empresa" autocomplete="off" tabindex="-1"></label>
+<label class="agree"><input type="checkbox" name="autorizo" required value="${consentVersion}"><span>${esc(consentText(house))}</span></label>
+<details class="privacy"><summary>Uso de mis datos</summary><p>El propietario recibe tu solicitud y el canal por el que llegaste.${privacy}</p></details>
+<button class="button primary" type="submit" id="submit">Solicitar contacto <span aria-hidden="true">↗</span></button>
+<p id="form-msg" role="alert"></p></form>
+<div id="success" tabindex="-1" hidden><p class="kicker">Tu solicitud</p><h3 id="thanks"></h3><p id="receipt"></p><div id="calendar"></div><button class="text-button" type="button" id="again">Volver al formulario</button></div>
+<noscript><p>Activa JavaScript para reservar o registrar tus datos.${house.correoContacto?' También puedes escribir a '+esc(house.correoContacto)+'.':''}</p></noscript></div>
+</div></section></main><footer class="wrap"><span class="brand">Casa Abierta</span><span>${esc(house.zona)} · ${house.demostracion?'Demostración':'Venta directa'}</span></footer>
+</body></html>`;
+}

@@ -1,0 +1,22 @@
+{
+  "demostracion": false,
+  "titulo": "",
+  "zona": "",
+  "descripcion": "",
+  "responsable": "",
+  "correoContacto": "",
+  "precioUSD": null,
+  "detalles": [],
+  "portada": "/media/propia/portada.jpg",
+  "imagenSocial": "/media/propia/compartir.jpg",
+  "ambientes": [
+    { "nombre": "Sala", "panorama": "/media/propia/sala.jpg", "foto": "/media/propia/portada.jpg", "rumbo": 0 }
+  ],
+  "visitas": {
+    "duracionMin": 45,
+    "anticipacionHoras": 24,
+    "diasVisibles": 21,
+    "semanal": { "6": ["09:00", "10:00"] },
+    "fechasBloqueadas": []
+  }
+}
