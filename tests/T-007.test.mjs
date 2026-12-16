@@ -1,6 +1,6 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -161,6 +161,9 @@ function inspeccionarEnsayo(archivos) {
   assert.equal(etiquetas['com.docker.compose.project'], project);
   const files = archivos ?? etiquetas['com.docker.compose.project.config_files']?.split(',');
   assert.ok(files?.length && files.every(file => existsSync(file)), 'Faltan los archivos Compose del despliegue activo.');
+  const huellaVersionada = createHash('sha256').update(yaml).digest('hex');
+  assert.equal(createHash('sha256').update(readFileSync(files[0], 'utf8').replaceAll('\r\n', '\n')).digest('hex'),
+    huellaVersionada, 'El Compose base del despliegue debe ser el Compose versionado que se está probando.');
   const live = (args, timeout) => compose(args, variables, timeout, files);
   const config = JSON.parse(revisar(live(['config', '--format', 'json'])));
   assert.equal(config.name, project);
@@ -217,10 +220,10 @@ test('ensayo: HTTPS sirve con certificado válido, HTTP redirige a HTTPS y /salu
   t.diagnostic(`Certificado de ${emisor} válido hasta ${certificado.valid_to} · SHA-256 ${certificado.fingerprint256.replaceAll(':', '').toLowerCase()} · HTTP ${redireccion.status} hacia HTTPS`);
 });
 
-test('ensayo: un archivo testigo de /app/data persiste tras recrear el contenedor y este vuelve a responder por HTTPS', enEnsayo, async t => {
+async function verificarPersistencia(t, archivos) {
   // Cada prueba valida el despliegue por sí misma antes de escribir o recrear.
   // Un fallo de una prueba anterior no detiene automáticamente las siguientes en node:test.
-  const { id: antes, variables, live } = inspeccionarEnsayo();
+  const { id: antes, variables, live } = inspeccionarEnsayo(archivos);
   const ejecutar = orden => revisar(live(['exec', '-T', 'app', 'sh', '-c', orden]));
   const archivo = '/app/data/testigo-t007-' + randomBytes(8).toString('hex') + '.txt';
   // Un contenido distinto en cada ejecución demuestra que lo leído se escribió antes de recrear.
@@ -246,26 +249,29 @@ test('ensayo: un archivo testigo de /app/data persiste tras recrear el contenedo
   } finally {
     live(['exec', '-T', 'app', 'rm', '-f', archivo]);
   }
-});
+}
 
-test('ensayo: una superposición con volumen incorrecto se rechaza sin recrear ni escribir', enEnsayo, () => {
+test('ensayo: un archivo testigo de /app/data persiste tras recrear el contenedor y este vuelve a responder por HTTPS',
+  enEnsayo, async t => verificarPersistencia(t));
+
+test('ensayo: una superposición con volumen incorrecto se rechaza sin recrear ni escribir', enEnsayo, async t => {
   const { id, files } = inspeccionarEnsayo();
   const antes = dockerInspect(['exec', id, 'ls', '-a', '/app/data']);
   const override = join(temp, 'volumen-incorrecto.yaml');
   writeFileSync(override, 'services:\n  app:\n    volumes:\n      - otro:/app/data\nvolumes:\n  otro:\n    name: realstate-sv-3d-ensayo_otro\n');
-  assert.throws(() => inspeccionarEnsayo([...files, override]), /El volumen resuelto debe coincidir/);
+  await assert.rejects(() => verificarPersistencia(t, [...files, override]), /El volumen resuelto debe coincidir/);
   assert.equal(dockerInspect(['ps', '--no-trunc', '-q', '--filter',
     'label=com.docker.compose.project=' + project, '--filter', 'label=com.docker.compose.service=app']), id);
   assert.equal(dockerInspect(['exec', id, 'ls', '-a', '/app/data']), antes);
   assert.equal(dockerInspect(['volume', 'ls', '-q', '--filter', 'name=realstate-sv-3d-ensayo_otro']), '');
 });
 
-test('ensayo: una superposición con usuario root se rechaza sin recrear ni escribir', enEnsayo, () => {
+test('ensayo: una superposición con usuario root se rechaza sin recrear ni escribir', enEnsayo, async t => {
   const { id, files } = inspeccionarEnsayo();
   const antes = dockerInspect(['exec', id, 'ls', '-a', '/app/data']);
   const override = join(temp, 'usuario-incorrecto.yaml');
   writeFileSync(override, 'services:\n  app:\n    user: root\n');
-  assert.throws(() => inspeccionarEnsayo([...files, override]), /conservar el usuario node/);
+  await assert.rejects(() => verificarPersistencia(t, [...files, override]), /conservar el usuario node/);
   assert.equal(dockerInspect(['ps', '--no-trunc', '-q', '--filter',
     'label=com.docker.compose.project=' + project, '--filter', 'label=com.docker.compose.service=app']), id);
   assert.equal(dockerInspect(['exec', id, 'ls', '-a', '/app/data']), antes);
