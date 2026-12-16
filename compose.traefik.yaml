@@ -7,10 +7,13 @@
 # 3. docker compose -f compose.traefik.yaml up -d --wait
 #
 # El proyecto, el router, el servicio y el volumen llevan el sufijo -ensayo para no
-# sustituir ni compartir recursos con el despliegue real del mismo host. El contenedor
-# no publica puertos: solo lo alcanza Traefik. Conserva el usuario de la imagen (node)
-# y guarda la base en el volumen /app/data. Si Traefik corre como contenedor, añade en
-# un archivo de superposición la red externa que comparte con él.
+# sustituir ni compartir recursos con el despliegue real del mismo host. SITE_DOMAIN
+# debe ser un subdominio que solo use ensayo: si repite el dominio real, Traefik puede
+# dirigir a este contenedor el tráfico del despliegue real. El contenedor no publica
+# puertos: solo lo alcanza Traefik. Conserva el usuario de la imagen (node) y guarda la
+# base en el volumen /app/data. Si Traefik corre como contenedor conectado a redes de
+# Docker, y no en modo host, añade en un archivo de superposición la red externa que
+# comparte con él.
 name: realstate-sv-3d-ensayo
 
 services:
