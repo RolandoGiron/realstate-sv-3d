@@ -2,6 +2,8 @@
 
 Trabaja en español. Referencias de producto en [el plan](docs/plan-plataforma-inmobiliaria.md) y [el tracker](docs/tracker-plataforma-inmobiliaria.md). El proyecto usa Node.js 24 o posterior. Reutiliza la implementación real y conserva la demo, los datos anteriores y las reglas de aislamiento.
 
+El checkout del VPS está en `/home/rolando/realstate-sv-3d`. Trabaja como `rolando` y abre OpenCode con `bash tools/casa.sh abrir`. El lanzador carga Node 24 y los binarios del usuario. Si falta Node, ejecuta `bash tools/casa.sh instalar`. Para preparar, revisar, consultar estado o ejecutar pruebas utiliza `bash tools/casa.sh <acción>`. Los comandos `node` de las fichas funcionan dentro del OpenCode abierto por este lanzador. Guía del servidor en [VPS](docs/opencode/VPS.md).
+
 ## Al ejecutar una ficha de OpenCode
 
 1. Lee la tarea, el encabezado de su guía y el código relacionado. Comprueba con `node tools/opencode.mjs preparar T-XXX` que el ID, el modelo y la base de Git coinciden con el encargo. Si hay otra tarea activa o cambios ajenos, detente. Solo T-007 puede incorporar el `compose.traefik.yaml` local tras revisarlo.

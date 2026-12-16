@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -118,11 +118,16 @@ function goClient() {
   const desktop = join(process.env.LOCALAPPDATA ?? '', 'Programs', 'ai.opencode.desktop', 'resources', 'opencode-cli.exe');
   if (process.env.OPENCODE_BIN) return process.env.OPENCODE_BIN;
   if (process.platform === 'win32' && existsSync(desktop)) return desktop;
+  for (const path of [join(homedir(), '.opencode/bin/opencode'), join(homedir(), '.local/bin/opencode')]) {
+    if (process.platform !== 'win32' && existsSync(path)) return path;
+  }
   return 'opencode';
 }
 
 function codexClient() {
   if (process.env.CODEX_BIN) return process.env.CODEX_BIN;
+  const local = join(homedir(), '.local/bin/codex');
+  if (process.platform !== 'win32' && existsSync(local)) return local;
   if (process.platform !== 'win32' || !process.env.LOCALAPPDATA) return 'codex';
   // Desktop instala cada versión en una subcarpeta y puede no añadirla al PATH de OpenCode.
   const bin = join(process.env.LOCALAPPDATA, 'OpenAI', 'Codex', 'bin');
@@ -152,7 +157,7 @@ function implementationBase(task, head) {
   requireValue(previous.replace(old.line, () => task.line) === current &&
     old.cells.slice(0,5).join('|') === task.cells.slice(0,5).join('|') && old.criterion === task.criterion,
     'El commit del ejecutor debe cambiar solo el estado y la evidencia de su propia fila.');
-  const controls = ['AGENTS.md', '.opencode', 'tools/opencode.mjs', 'tools/revision.schema.json',
+  const controls = ['AGENTS.md', '.opencode', 'tools/opencode.mjs', 'tools/casa.sh', 'tools/revision.schema.json',
     'tests/opencode.test.mjs', 'tests/fixtures/clientes-opencode.mjs', 'docs/opencode'];
   requireValue(!git('diff','--name-only',parent,head,'--',...controls), 'El ejecutor modificó los controles de coordinación.');
   requireValue(git('log', '-1','--format=%P',head) === parent, 'Se esperaba un commit sin fusión.');
@@ -226,6 +231,8 @@ function review(task, head, source) {
 }
 
 function main() {
+  requireValue(Number(process.versions.node.split('.')[0]) >= 24,
+    'Se requiere Node >=24. En el VPS ejecuta bash tools/casa.sh instalar y usa bash tools/casa.sh abrir.');
   const [action = 'estado', id, expectedParent, ...extra] = process.argv.slice(2);
   const source = read(tracker);
   const tasks = parseTracker(source);

@@ -4,6 +4,8 @@
 
 ## Inicio rápido
 
+Para ejecutar desde Linux sigue [la preparación del VPS](VPS.md). El checkout del servidor está en `/home/rolando/realstate-sv-3d`. Usa `bash tools/casa.sh instalar` una vez y abre OpenCode con `bash tools/casa.sh abrir` para heredar Node 24. El comando `/casa` utiliza Bash. En Windows puedes usar el ciclo directo de PowerShell descrito abajo.
+
 Abre la carpeta del repositorio en OpenCode Desktop sobre la rama `mvp-propia`. Si la conexión de Go está pendiente, utiliza `/connect` y confirma los modelos en `/models`. Al abrir el proyecto, OpenCode descubre el comando y los agentes locales. Si actualizaste con la aplicación abierta, recarga el proyecto.
 
 **En OpenCode escribe `/casa`.** Procesa una tarea por invocación. Escoge la primera habilitada según el orden del tracker y sus dependencias. El coordinador entrega la ficha al especialista indicado, espera el commit y pide una revisión independiente al CLI de Codex. Cuando termine, vuelve a usar `/casa` para continuar. Si hay una entrega pendiente de revisión, se atiende antes de iniciar otra.
