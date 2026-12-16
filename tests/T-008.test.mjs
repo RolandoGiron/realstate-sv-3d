@@ -2,7 +2,7 @@ import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync, appendFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -126,6 +126,20 @@ async function historial(q) {
     'SELECT version, nombre, sha256, aplicada_en, duracion_ms FROM migraciones ORDER BY version')).rows;
 }
 
+function copiarMigraciones(destino, { hastaVersion } = {}) {
+  const archivos = readdirSync(join(root, 'migraciones')).filter(archivo => archivo.endsWith('.sql')).sort();
+  for (const archivo of archivos) {
+    if (hastaVersion && Number(archivo.slice(0, 3)) > hastaVersion) continue;
+    copyFileSync(join(root, 'migraciones', archivo), join(destino, archivo));
+  }
+}
+
+function siguienteVersion() {
+  return Math.max(...leerMigraciones().map(migracion => migracion.version)) + 1;
+}
+
+const nombreMigracion = (version, descripcion) => `${String(version).padStart(3, '0')}-${descripcion}.sql`;
+
 test('contrato de imagen y Compose: migraciones incluidas, PostgreSQL con volumen y red privada sin puerto', () => {
   const dockerfile = readFileSync(join(root, 'Dockerfile'), 'utf8');
   assert.match(dockerfile, /npm ci --omit=dev\b/);
@@ -168,6 +182,31 @@ test('contrato de imagen y Compose: migraciones incluidas, PostgreSQL con volume
   assert.match(yaml, /^volumes:\s*\n(?:.|\n)*?^  postgres_data:\s*$/m);
   assert.match(yaml, /^networks:\s*\n  privada:\s*\n    internal: true\s*$/m);
   assert.match(yaml, /SITE_ORIGIN: "https:\/\/\$\{SITE_DOMAIN:\?/);
+
+  // R3: la variante Traefik usada en el VPS recibe PostgreSQL privado mediante un complemento versionado.
+  const traefik = readFileSync(join(root, 'compose.traefik.yaml'), 'utf8').replaceAll('\r\n', '\n');
+  const traefikOverlay = readFileSync(join(root, 'compose.traefik.postgres.yaml'), 'utf8').replaceAll('\r\n', '\n');
+  const postgresTraefik = bloqueServicio(traefikOverlay, 'postgres');
+  assert.match(postgresTraefik, /image: postgres:/);
+  assert.match(postgresTraefik, /postgres_data:\/var\/lib\/postgresql/);
+  assert.match(postgresTraefik, /POSTGRES_PASSWORD: "\$\{POSTGRES_PASSWORD:\?/);
+  assert.match(postgresTraefik, /pg_isready -h 127\.0\.0\.1/);
+  assert.doesNotMatch(postgresTraefik, /^\s+ports:/m, 'La base de Traefik no debe publicar puertos');
+  assert.match(postgresTraefik, /^\s+- privada$/m);
+  assert.doesNotMatch(postgresTraefik, /default/, 'La base de Traefik solo debe estar en la red privada');
+  const appTraefik = bloqueServicio(traefikOverlay, 'app');
+  assert.match(appTraefik, /DATABASE_URL: "postgresql:\/\/\$\{POSTGRES_USER:-casa\}:\$\{POSTGRES_PASSWORD:\?[^}]+\}@postgres:5432\/\$\{POSTGRES_DB:-casa_abierta\}"/);
+  assert.match(appTraefik, /depends_on:\s*\n\s+postgres:\s*\n\s+condition: service_healthy/);
+  assert.match(appTraefik, /^\s+- default$/m);
+  assert.match(appTraefik, /^\s+- privada$/m);
+  assert.match(traefikOverlay, /^volumes:\s*\n(?:.|\n)*?^  postgres_data:\s*$/m);
+  assert.match(traefikOverlay, /^networks:\s*\n  privada:\s*\n    internal: true\s*$/m);
+  assert.match(traefik, /^name: realstate-sv-3d-ensayo$/m);
+  assert.match(traefik, /traefik\.http\.routers\.realstate-sv-3d-ensayo\.rule:/);
+  assert.doesNotMatch(traefikOverlay, /^\s+(caddy|web|proxy):/m, 'El complemento no debe añadir otro proxy');
+  const ejemplo = readFileSync(join(root, '.env.example'), 'utf8');
+  assert.match(ejemplo, /^POSTGRES_PASSWORD=\S+/m);
+  assert.match(ejemplo, /compose\.traefik\.yaml -f compose\.traefik\.postgres\.yaml run --rm app node tools\/migrar\.mjs/);
 });
 
 test('Compose valida compose.yaml y mantiene PostgreSQL aislado en la red interna', { skip: docker ? false : pendienteDocker }, () => {
@@ -200,6 +239,149 @@ test('Compose valida compose.yaml y mantiene PostgreSQL aislado en la red intern
   assert.match(sinClave.stderr, /POSTGRES_PASSWORD/);
 });
 
+test('R3: Compose valida la variante Traefik con PostgreSQL privado, volumen y DATABASE_URL', { skip: docker ? false : pendienteDocker }, () => {
+  if (!temporalCompose) {
+    temporalCompose = mkdtempSync(join(tmpdir(), 't008-compose-'));
+    writeFileSync(join(temporalCompose, 'vacia.env'), '');
+  }
+  const env = Object.fromEntries(Object.entries(process.env)
+    .filter(([clave]) => !/^(SITE_DOMAIN|APP_IMAGE|POSTGRES_|CASA_CONFIG|COMPOSE_|DATABASE_URL)/.test(clave)));
+  const ejecutar = (variables, args) => spawnSync(docker,
+    ['compose', '-f', join(root, 'compose.traefik.yaml'), '-f', join(root, 'compose.traefik.postgres.yaml'),
+      '--env-file', join(temporalCompose, 'vacia.env'), ...args],
+    { cwd: root, env: { ...env, ...variables }, encoding: 'utf8', windowsHide: true, timeout: 60_000 });
+  const variables = {
+    SITE_DOMAIN: 'ensayo.casa.ejemplo.test',
+    APP_IMAGE: 'realstate-sv-3d:ensayo-0123456789abcdef0123456789abcdef01234567',
+    POSTGRES_PASSWORD: 'ClaveFicticia0001'
+  };
+  const base = ejecutar(variables, ['config', '--format', 'json']);
+  assert.equal(base.error, undefined);
+  assert.equal(base.status, 0, base.stderr);
+  const config = JSON.parse(base.stdout);
+  assert.equal(config.name, 'realstate-sv-3d-ensayo');
+  assert.deepEqual(Object.keys(config.services).sort(), ['app', 'postgres']);
+  assert.equal(config.services.postgres.image, 'postgres:18-alpine');
+  assert.deepEqual(Object.keys(config.services.postgres.networks), ['privada']);
+  assert.equal(config.networks.privada.internal, true);
+  assert.ok(!config.services.postgres.ports || config.services.postgres.ports.length === 0);
+  assert.equal(config.services.postgres.volumes[0].target, '/var/lib/postgresql');
+  assert.ok(config.volumes.postgres_data);
+  assert.deepEqual(Object.keys(config.services.app.networks).sort(), ['default', 'privada']);
+  assert.equal(config.services.app.environment.SITE_ORIGIN, 'https://ensayo.casa.ejemplo.test');
+  assert.equal(config.services.app.environment.TRUST_CADDY, '1');
+  assert.match(config.services.app.environment.DATABASE_URL,
+    /^postgresql:\/\/casa:ClaveFicticia0001@postgres:5432\/casa_abierta$/);
+  assert.equal(config.services.app.depends_on.postgres.condition, 'service_healthy');
+  assert.equal(config.services.app.environment.APP_IMAGE, undefined);
+  assert.match(config.services.app.labels['traefik.http.routers.realstate-sv-3d-ensayo.rule'],
+    /Host\(`ensayo\.casa\.ejemplo\.test`\)/);
+  assert.equal(config.services.postgres.environment.POSTGRES_PASSWORD, 'ClaveFicticia0001');
+
+  const sinClave = ejecutar({ ...variables, POSTGRES_PASSWORD: '' }, ['config', '--quiet']);
+  assert.notEqual(sinClave.status, 0);
+  assert.match(sinClave.stderr, /POSTGRES_PASSWORD/);
+  const sinImagen = ejecutar({ ...variables, APP_IMAGE: '' }, ['config', '--quiet']);
+  assert.notEqual(sinImagen.status, 0);
+  assert.match(sinImagen.stderr, /APP_IMAGE/);
+});
+
+const pendienteEnsayo = 'Pendiente: despliega compose.traefik.yaml y compose.traefik.postgres.yaml en ensayo y repite con T008_ENSAYO=1, SITE_DOMAIN, APP_IMAGE y POSTGRES_PASSWORD.';
+const ensayo = { skip: process.env.T008_ENSAYO !== '1' ? pendienteEnsayo : (docker ? false : pendienteDocker) };
+
+test('R3 ensayo: aplicación conectada, PostgreSQL sin puertos en red privada, volumen persistente y migración desde la imagen', ensayo, t => {
+  const variables = {
+    SITE_DOMAIN: process.env.SITE_DOMAIN ?? '',
+    APP_IMAGE: process.env.APP_IMAGE ?? '',
+    POSTGRES_PASSWORD: process.env.POSTGRES_PASSWORD ?? ''
+  };
+  assert.ok(variables.SITE_DOMAIN && variables.APP_IMAGE && variables.POSTGRES_PASSWORD,
+    'La comprobación de ensayo necesita SITE_DOMAIN, APP_IMAGE y POSTGRES_PASSWORD.');
+  const env = { ...process.env, ...variables };
+  const revisar = resultado => {
+    assert.ifError(resultado.error);
+    assert.equal(resultado.status, 0, resultado.stderr);
+    return resultado.stdout.trim();
+  };
+  const dockerSalida = (args, timeout = 60_000) => revisar(
+    spawnSync(docker, args, { encoding: 'utf8', windowsHide: true, timeout }));
+  const compose = (args, timeout = 120_000) => spawnSync(docker,
+    ['compose', '-f', join(root, 'compose.traefik.yaml'), '-f', join(root, 'compose.traefik.postgres.yaml'), ...args],
+    { cwd: root, env, encoding: 'utf8', windowsHide: true, timeout });
+  const config = JSON.parse(revisar(compose(['config', '--format', 'json'])));
+  assert.equal(config.name, 'realstate-sv-3d-ensayo');
+  assert.equal(config.networks.privada.internal, true);
+  assert.ok(!config.services.postgres.ports || config.services.postgres.ports.length === 0);
+  const nombreRed = key => config.networks[key]?.name ?? `${config.name}_${key}`;
+  const nombreVolumen = config.volumes.postgres_data?.name ?? `${config.name}_postgres_data`;
+  const idServicio = servicio => dockerSalida(['ps', '--no-trunc', '-q',
+    '--filter', 'label=com.docker.compose.project=' + config.name,
+    '--filter', 'label=com.docker.compose.service=' + servicio]);
+  const idApp = idServicio('app');
+  const idPostgres = idServicio('postgres');
+  assert.match(idApp, /^[0-9a-f]{64}$/);
+  assert.match(idPostgres, /^[0-9a-f]{64}$/);
+
+  assert.equal(dockerSalida(['inspect', idApp, '--format', '{{.State.Health.Status}}']), 'healthy');
+  assert.equal(dockerSalida(['inspect', idPostgres, '--format', '{{.State.Health.Status}}']), 'healthy');
+  const enlacesPuerto = JSON.parse(dockerSalida(['inspect', idPostgres, '--format', '{{json .HostConfig.PortBindings}}']) || 'null');
+  assert.ok(!enlacesPuerto || Object.keys(enlacesPuerto).length === 0, 'PostgreSQL no debe publicar puertos');
+  const puertosRed = JSON.parse(dockerSalida(['inspect', idPostgres, '--format', '{{json .NetworkSettings.Ports}}']) || 'null');
+  for (const destinos of Object.values(puertosRed ?? {})) {
+    assert.ok(destinos == null || destinos.length === 0, 'PostgreSQL no debe tener destinos de puerto');
+  }
+  const redesPostgres = Object.keys(JSON.parse(
+    dockerSalida(['inspect', idPostgres, '--format', '{{json .NetworkSettings.Networks}}'])));
+  const redesApp = Object.keys(JSON.parse(
+    dockerSalida(['inspect', idApp, '--format', '{{json .NetworkSettings.Networks}}'])));
+  assert.deepEqual(redesPostgres, [nombreRed('privada')]);
+  assert.deepEqual(redesApp.sort(), [nombreRed('default'), nombreRed('privada')].sort());
+  assert.equal(JSON.parse(dockerSalida(['network', 'inspect', nombreRed('privada')]))[0].Internal, true);
+
+  const entornoApp = JSON.parse(dockerSalida(['inspect', idApp, '--format', '{{json .Config.Env}}']));
+  const urlApp = entornoApp.find(fila => fila.startsWith('DATABASE_URL='))?.slice('DATABASE_URL='.length);
+  assert.equal(urlApp, config.services.app.environment.DATABASE_URL);
+  const montajes = dockerSalida(['inspect', idPostgres, '--format',
+    '{{range .Mounts}}{{.Type}} {{.Name}} {{.Destination}}\n{{end}}']).split('\n').filter(Boolean);
+  assert.ok(montajes.includes(`volume ${nombreVolumen} /var/lib/postgresql`));
+  assert.equal(JSON.parse(dockerSalida(['volume', 'inspect', nombreVolumen]))[0].Driver, 'local');
+
+  const migracion = compose(['run', '--rm', '--no-deps', 'app', 'node', 'tools/migrar.mjs']);
+  assert.equal(migracion.error, undefined);
+  assert.equal(migracion.status, 0, migracion.stderr);
+  const lineaJson = migracion.stdout.split(/\r?\n/).map(linea => linea.trim())
+    .filter(linea => linea.startsWith('{')).at(-1);
+  assert.ok(lineaJson, 'La migración debe informar su resultado JSON.');
+  const resultado = JSON.parse(lineaJson);
+  assert.ok(resultado.versiones.includes(1) && resultado.versiones.includes(2));
+
+  const scriptApp = `import { createPool } from './app/db.mjs';
+const db = createPool();
+const r = await db.query("SELECT count(*)::int AS n FROM information_schema.tables WHERE table_schema='public' AND table_name IN ('cuentas','casas','responsables','consultas','citas','migraciones')");
+console.log(JSON.stringify(r.rows[0]));
+await db.close();`;
+  const tablasApp = JSON.parse(dockerSalida(['exec', idApp, 'node', '--input-type=module', '-e', scriptApp]));
+  assert.equal(tablasApp.n, 6);
+
+  const correo = `ensayo-${randomBytes(6).toString('hex')}@ejemplo.test`;
+  const ejecutarSqlApp = sql => dockerSalida(['exec', idApp, 'node', '--input-type=module', '-e',
+    `import { createPool } from './app/db.mjs';
+const db = createPool();
+const r = await db.query(${JSON.stringify(sql.text)}, ${JSON.stringify(sql.params)});
+console.log(JSON.stringify(r.rows));
+await db.close();`]);
+  ejecutarSqlApp({ text: 'INSERT INTO cuentas (correo) VALUES ($1)', params: [correo] });
+  const reinicio = compose(['up', '-d', '--no-deps', '--force-recreate', '--wait', 'postgres']);
+  assert.equal(reinicio.error, undefined);
+  assert.equal(reinicio.status, 0, reinicio.stderr);
+  const [filaPersistida] = JSON.parse(ejecutarSqlApp({
+    text: 'SELECT count(*)::int AS n FROM cuentas WHERE correo = $1', params: [correo]
+  }));
+  assert.equal(filaPersistida.n, 1, 'La cuenta ficticia debe persistir tras recrear PostgreSQL');
+  ejecutarSqlApp({ text: 'DELETE FROM cuentas WHERE correo = $1', params: [correo] });
+  t.diagnostic(`Ensayo ${config.name}: app ${idApp.slice(0, 12)} y PostgreSQL ${idPostgres.slice(0, 12)} sanos · redes app ${redesApp.join(',')} y base ${redesPostgres.join(',')} · sin puertos publicados · volumen ${nombreVolumen} persistente · migración desde imagen ${resultado.versiones.join(',')}`);
+});
+
 test('app/db.mjs no abre conexiones al importarse y valida DATABASE_URL y los parámetros', () => {
   const resultado = spawnSync(process.execPath, ['--input-type=module', '-e', "import('./app/db.mjs').then(m => { console.log(typeof m.createPool, typeof m.databaseUrl); })"], {
     cwd: root, env: { ...process.env, DATABASE_URL: '' }, encoding: 'utf8', windowsHide: true, timeout: 30_000
@@ -215,19 +397,20 @@ test('app/db.mjs no abre conexiones al importarse y valida DATABASE_URL y los pa
 test('migración inicial, datos ficticios y reaplicación paralela conservan esquema, historial y datos', { skip: sinBase ? pendienteBase : false }, async () => {
   await conEsquema(async ({ nombre, admin, db }) => {
     const migraciones = leerMigraciones();
-    assert.ok(migraciones.length >= 1);
-    assert.equal(migraciones[0].version, 1);
+    assert.deepEqual(migraciones.map(migracion => migracion.version), [1, 2]);
     const inicial = await migrar(db);
-    assert.deepEqual(inicial.aplicadas, [1]);
+    assert.deepEqual(inicial.aplicadas, [1, 2]);
     assert.deepEqual(inicial.previas, []);
 
     const historiaInicial = await historial(qDe(db));
-    assert.equal(historiaInicial.length, 1);
-    assert.equal(historiaInicial[0].version, 1);
-    assert.equal(historiaInicial[0].nombre, migraciones[0].nombre);
-    assert.equal(historiaInicial[0].sha256, migraciones[0].sha256);
-    assert.match(historiaInicial[0].sha256, /^[0-9a-f]{64}$/);
-    assert.equal(historiaInicial[0].aplicada_en instanceof Date, true);
+    assert.equal(historiaInicial.length, 2);
+    for (const [indice, fila] of historiaInicial.entries()) {
+      assert.equal(fila.version, migraciones[indice].version);
+      assert.equal(fila.nombre, migraciones[indice].nombre);
+      assert.equal(fila.sha256, migraciones[indice].sha256);
+      assert.match(fila.sha256, /^[0-9a-f]{64}$/);
+      assert.equal(fila.aplicada_en instanceof Date, true);
+    }
 
     const q = qDe(db);
     const cuenta = await insertarCuenta(q);
@@ -247,16 +430,23 @@ test('migración inicial, datos ficticios y reaplicación paralela conservan esq
     const datosAntes = await fotoDatos(q);
     for (const tabla of tablas) assert.ok(esquemaAntes.tablas.some(fila => fila.relname === tabla), tabla);
     assert.ok(esquemaAntes.restricciones.some(fila => fila.nombre === 'cita_sin_solape' && fila.tipo === 'x'));
+    for (const nombre of ['consulta_pertenencia_casa', 'consulta_pertenencia_responsable']) {
+      assert.ok(esquemaAntes.restricciones.some(fila => fila.nombre === nombre && fila.tipo === 'f'), nombre);
+    }
+    for (const nombre of ['casa_identidad_cuenta', 'responsable_identidad_cuenta']) {
+      assert.ok(esquemaAntes.restricciones.some(fila => fila.nombre === nombre && fila.tipo === 'u'), nombre);
+    }
     assert.ok(esquemaAntes.restricciones.some(fila => fila.tipo === 'f'));
     assert.ok(esquemaAntes.restricciones.some(fila => fila.tipo === 'p'));
     assert.ok(esquemaAntes.restricciones.some(fila => fila.tipo === 'u'));
     assert.ok(esquemaAntes.indices.some(fila => fila.indexname === 'casas_por_cuenta'));
     assert.ok(esquemaAntes.columnas.some(fila => fila.table_name === 'citas' && fila.column_name === 'inicio' && fila.udt_name === 'timestamptz'));
+    assert.ok(esquemaAntes.columnas.some(fila => fila.table_name === 'consultas' && fila.column_name === 'cuenta_id' && fila.udt_name === 'uuid' && fila.is_nullable === 'NO'));
 
     const paralelo = await Promise.all(Array.from({ length: 4 }, () => migrar(db)));
     for (const resultado of paralelo) {
       assert.deepEqual(resultado.aplicadas, []);
-      assert.deepEqual(resultado.previas, [1]);
+      assert.deepEqual(resultado.previas, [1, 2]);
     }
 
     assert.deepEqual(await fotoEsquema(admin, nombre), esquemaAntes);
@@ -279,15 +469,15 @@ test('el bloqueo de ejecución espera y las migraciones concurrentes en base vac
     const resultados = await Promise.all(Array.from({ length: 4 }, () => migrar(db)));
     const conAplicadas = resultados.filter(resultado => resultado.aplicadas.length > 0);
     assert.equal(conAplicadas.length, 1);
-    assert.deepEqual(conAplicadas[0].aplicadas, [1]);
+    assert.deepEqual(conAplicadas[0].aplicadas, [1, 2]);
     assert.deepEqual(conAplicadas[0].previas, []);
     for (const resultado of resultados.filter(fila => fila.aplicadas.length === 0)) {
       assert.deepEqual(resultado.aplicadas, []);
-      assert.deepEqual(resultado.previas, [1]);
+      assert.deepEqual(resultado.previas, [1, 2]);
     }
     const historia = await historial(qDe(db));
-    assert.equal(historia.length, 1);
-    assert.equal(historia[0].version, 1);
+    assert.equal(historia.length, 2);
+    assert.deepEqual(historia.map(fila => fila.version), [1, 2]);
     const { rows: [tabla] } = await db.query("SELECT to_regclass('citas') IS NOT NULL AS existe");
     assert.equal(tabla.existe, true);
   });
@@ -309,8 +499,11 @@ test('un error intermedio revierte la migración, conserva los datos y detecta c
       const datosAntes = await fotoDatos(q);
       const historiaAntes = await historial(q);
 
-      copyFileSync(join(root, 'migraciones', '001-inicial.sql'), join(directorio, '001-inicial.sql'));
-      writeFileSync(join(directorio, '002-fallida.sql'), [
+      copiarMigraciones(directorio);
+      const version = siguienteVersion();
+      const fallida = nombreMigracion(version, 'fallida');
+      const reparada = nombreMigracion(version, 'reparada');
+      writeFileSync(join(directorio, fallida), [
         'CREATE TABLE t008_parcial (id integer PRIMARY KEY);',
         "INSERT INTO cuentas (correo) VALUES ('revertida@ejemplo.test');",
         'SELECT * FROM tabla_inexistente_t008;',
@@ -320,7 +513,7 @@ test('un error intermedio revierte la migración, conserva los datos y detecta c
       let fallo;
       await assert.rejects(() => migrar(db, { directorio }), error => {
         fallo = error;
-        assert.match(error.message, /002-fallida\.sql falló y no se aplicó/);
+        assert.match(error.message, new RegExp(`${fallida} falló y no se aplicó`));
         assert.equal(error.cause?.code, '42P01');
         return true;
       });
@@ -335,21 +528,130 @@ test('un error intermedio revierte la migración, conserva los datos y detecta c
       assert.deepEqual(await fotoDatos(q), datosAntes);
       assert.deepEqual(await historial(q), historiaAntes);
 
-      unlinkSync(join(directorio, '002-fallida.sql'));
-      writeFileSync(join(directorio, '002-reparada.sql'), 'CREATE TABLE t008_parcial (id integer PRIMARY KEY);\n');
+      unlinkSync(join(directorio, fallida));
+      writeFileSync(join(directorio, reparada), 'CREATE TABLE t008_parcial (id integer PRIMARY KEY);\n');
       const recuperada = await migrar(db, { directorio });
-      assert.deepEqual(recuperada.aplicadas, [2]);
-      assert.deepEqual(recuperada.previas, [1]);
-      const { rows: [reparada] } = await db.query("SELECT to_regclass('t008_parcial') IS NOT NULL AS existe");
-      assert.equal(reparada.existe, true);
+      assert.deepEqual(recuperada.aplicadas, [version]);
+      assert.deepEqual(recuperada.previas, [1, 2]);
+      const { rows: [reparadaTabla] } = await db.query("SELECT to_regclass('t008_parcial') IS NOT NULL AS existe");
+      assert.equal(reparadaTabla.existe, true);
       assert.deepEqual(await fotoDatos(q), datosAntes);
       const historiaFinal = await historial(qDe(db));
-      assert.deepEqual(historiaFinal.map(fila => fila.version), [1, 2]);
+      assert.deepEqual(historiaFinal.map(fila => fila.version), [1, 2, version]);
       assert.notEqual(historiaFinal[0].sha256, historiaFinal[1].sha256);
+      assert.notEqual(historiaFinal[1].sha256, historiaFinal[2].sha256);
 
       appendFileSync(join(directorio, '001-inicial.sql'), '\n-- alteración posterior de prueba\n');
       await assert.rejects(() => migrar(db, { directorio }), /cambió después de aplicarse/);
-      assert.deepEqual((await historial(qDe(db))).map(fila => fila.version), [1, 2]);
+      assert.deepEqual((await historial(qDe(db))).map(fila => fila.version), [1, 2, version]);
+    });
+  } finally {
+    rmSync(directorio, { recursive: true, force: true });
+  }
+});
+
+test('R1: el control transaccional se rechaza antes de enviar el SQL y no modifica tablas, datos ni historial', { skip: sinBase ? pendienteBase : false }, async () => {
+  const directorio = mkdtempSync(join(process.env.TEST_TMP || tmpdir(), 't008-r1-'));
+  try {
+    await conEsquema(async ({ nombre, admin, db }) => {
+      await migrar(db);
+      const q = qDe(db);
+      const cuenta = await insertarCuenta(q, 'r1@ejemplo.test');
+      const responsable = await insertarResponsable(q, cuenta.id);
+      const casa = await insertarCasa(q, cuenta.id);
+      const consulta = await insertarConsulta(q, casa.id, responsable.id);
+      await insertarCita(q, consulta, { inicio: '2026-12-24T10:00:00Z', fin: '2026-12-24T11:00:00Z' });
+
+      copiarMigraciones(directorio);
+      const version = siguienteVersion();
+      const maliciosa = nombreMigracion(version, 'commit-oculto');
+      writeFileSync(join(directorio, maliciosa), [
+        'CREATE TABLE cambio_parcial_t008 (id integer PRIMARY KEY);',
+        "INSERT INTO cuentas (correo) VALUES ('parcial@ejemplo.test');",
+        'COMMIT;',
+        'SELECT * FROM tabla_faltante_t008;',
+        ''
+      ].join('\n'));
+
+      const esquemaAntes = await fotoEsquema(admin, nombre);
+      const datosAntes = await fotoDatos(q);
+      const historiaAntes = await historial(q);
+
+      await assert.rejects(() => migrar(db, { directorio }), error => {
+        assert.match(error.message, new RegExp(`${maliciosa} contiene COMMIT`));
+        return true;
+      });
+      const { rows: [parcial] } = await db.query("SELECT to_regclass('cambio_parcial_t008') AS existente");
+      assert.equal(parcial.existente, null, 'El COMMIT oculto no debe crear la tabla parcial');
+      const { rows: [ficticia] } = await db.query(
+        'SELECT count(*)::int AS n FROM cuentas WHERE correo = $1', ['parcial@ejemplo.test']);
+      assert.equal(ficticia.n, 0);
+      assert.deepEqual(await fotoEsquema(admin, nombre), esquemaAntes);
+      assert.deepEqual(await fotoDatos(q), datosAntes);
+      assert.deepEqual(await historial(q), historiaAntes);
+
+      // Comentarios, cadenas, bloques de dólar y CASE ... END no son control transaccional.
+      unlinkSync(join(directorio, maliciosa));
+      const valida = nombreMigracion(version, 'valida');
+      writeFileSync(join(directorio, valida), [
+        '-- COMMIT; ROLLBACK;',
+        '/* START TRANSACTION; /* BEGIN; anidado */ SAVEPOINT x; */',
+        'CREATE TABLE t008_valida (id integer PRIMARY KEY, texto text NOT NULL);',
+        "INSERT INTO t008_valida (id, texto) VALUES (1, 'COMMIT; ROLLBACK; BEGIN;');",
+        'DO $$',
+        'BEGIN',
+        "  INSERT INTO t008_valida (id, texto) VALUES (2, 'bloque');",
+        'END',
+        '$$;',
+        "SELECT CASE WHEN 1 = 1 THEN 'ok' ELSE 'END' END AS resultado;",
+        ''
+      ].join('\n'));
+      const aplicada = await migrar(db, { directorio });
+      assert.deepEqual(aplicada.aplicadas, [version]);
+      assert.deepEqual(aplicada.previas, [1, 2]);
+      const { rows: filasValidas } = await db.query('SELECT id, texto FROM t008_valida ORDER BY id');
+      assert.deepEqual(filasValidas, [{ id: 1, texto: 'COMMIT; ROLLBACK; BEGIN;' }, { id: 2, texto: 'bloque' }]);
+      assert.deepEqual(await fotoDatos(q), datosAntes);
+      assert.deepEqual((await historial(q)).map(fila => fila.version), [1, 2, version]);
+    });
+  } finally {
+    rmSync(directorio, { recursive: true, force: true });
+  }
+});
+
+test('R2: la migración 002 aborta con combinaciones incompatibles sin reasignar ni borrar datos', { skip: sinBase ? pendienteBase : false }, async () => {
+  const directorio = mkdtempSync(join(process.env.TEST_TMP || tmpdir(), 't008-r2-'));
+  try {
+    await conEsquema(async ({ nombre, admin, db }) => {
+      copiarMigraciones(directorio, { hastaVersion: 1 });
+      const inicial = await migrar(db, { directorio });
+      assert.deepEqual(inicial.aplicadas, [1]);
+      const q = qDe(db);
+      const cuentaA = await insertarCuenta(q, 'cuenta-a@ejemplo.test');
+      const cuentaB = await insertarCuenta(q, 'cuenta-b@ejemplo.test');
+      const casaA = await insertarCasa(q, cuentaA.id, 'Casa ficticia A');
+      const responsableB = await insertarResponsable(q, cuentaB.id, 'Responsable ficticio B');
+      const cruzada = await insertarConsulta(q, casaA.id, responsableB.id);
+
+      const esquemaAntes = await fotoEsquema(admin, nombre);
+      const datosAntes = await fotoDatos(q);
+      const historiaAntes = await historial(q);
+
+      await assert.rejects(() => migrar(db), error => {
+        assert.match(error.message, /002-integridad-pertenencia\.sql falló y no se aplicó/);
+        assert.match(error.message, /1 consultas con casa y responsable de cuentas distintas/);
+        return true;
+      });
+      assert.deepEqual(await fotoEsquema(admin, nombre), esquemaAntes);
+      assert.deepEqual(await fotoDatos(q), datosAntes);
+      assert.deepEqual(await historial(q), historiaAntes);
+      const { rows: [columna] } = await db.query(
+        `SELECT count(*)::int AS n FROM information_schema.columns
+         WHERE table_schema = $1 AND table_name = 'consultas' AND column_name = 'cuenta_id'`, [nombre]);
+      assert.equal(columna.n, 0);
+      const { rows: [fila] } = await db.query(
+        'SELECT casa_id, responsable_id FROM consultas WHERE id = $1', [cruzada.id]);
+      assert.deepEqual(fila, { casa_id: casaA.id, responsable_id: responsableB.id });
     });
   } finally {
     rmSync(directorio, { recursive: true, force: true });
@@ -471,6 +773,51 @@ test('integridad referencial y restricciones de dominio de cuentas, casas, consu
       error => error.code === '23001' && error.constraint === 'responsables_cuenta_id_fkey');
     await assert.rejects(() => q('DELETE FROM casas WHERE id = $1', [casaA.id]),
       error => error.code === '23001' && error.constraint === 'consultas_casa_id_fkey');
+  });
+});
+
+test('R2: consultas aceptan solo casa y responsable de la misma cuenta y niegan cambios posteriores de pertenencia', { skip: sinBase ? pendienteBase : false }, async () => {
+  await conEsquema(async ({ db }) => {
+    await migrar(db);
+    const q = qDe(db);
+    const cuentaA = await insertarCuenta(q, 'cuenta-a@ejemplo.test');
+    const cuentaB = await insertarCuenta(q, 'cuenta-b@ejemplo.test');
+    const responsableA = await insertarResponsable(q, cuentaA.id, 'Responsable ficticio A');
+    const responsableB = await insertarResponsable(q, cuentaB.id, 'Responsable ficticio B');
+    const casaA = await insertarCasa(q, cuentaA.id, 'Casa ficticia A');
+    const casaB = await insertarCasa(q, cuentaB.id, 'Casa ficticia B');
+    const casaA2 = await insertarCasa(q, cuentaA.id, 'Casa ficticia A2');
+
+    const propiaA = await insertarConsulta(q, casaA.id, responsableA.id);
+    const propiaB = await insertarConsulta(q, casaB.id, responsableB.id);
+    assert.equal(propiaA.cuenta_id, cuentaA.id);
+    assert.equal(propiaB.cuenta_id, cuentaB.id);
+
+    await assert.rejects(() => insertarConsulta(q, casaA.id, responsableB.id),
+      error => error.code === '23503' && error.constraint === 'consulta_pertenencia_responsable');
+    await assert.rejects(() => insertarConsulta(q, casaB.id, responsableA.id),
+      error => error.code === '23503' && error.constraint === 'consulta_pertenencia_responsable');
+
+    await assert.rejects(() => q('UPDATE consultas SET casa_id = $1 WHERE id = $2', [casaB.id, propiaA.id]),
+      error => error.code === '23503' && error.constraint === 'consulta_pertenencia_responsable');
+    await assert.rejects(() => q('UPDATE consultas SET responsable_id = $1 WHERE id = $2', [responsableB.id, propiaA.id]),
+      error => error.code === '23503' && error.constraint === 'consulta_pertenencia_responsable');
+
+    await assert.rejects(() => q('UPDATE casas SET cuenta_id = $1 WHERE id = $2', [cuentaB.id, casaA.id]),
+      error => error.code === '23001' && error.constraint === 'consulta_pertenencia_casa');
+    await assert.rejects(() => q('UPDATE responsables SET cuenta_id = $1 WHERE id = $2', [cuentaB.id, responsableA.id]),
+      error => error.code === '23001' && error.constraint === 'consulta_pertenencia_responsable');
+
+    const casaSinConsultas = await q(
+      'UPDATE casas SET cuenta_id = $1 WHERE id = $2 RETURNING cuenta_id', [cuentaB.id, casaA2.id]);
+    assert.equal(casaSinConsultas.rows[0].cuenta_id, cuentaB.id);
+
+    const { rows: [propias] } = await q(
+      'SELECT count(*)::int AS n FROM consultas WHERE cuenta_id = $1', [cuentaA.id]);
+    assert.equal(propias.n, 1);
+    const { rows: [otras] } = await q(
+      'SELECT count(*)::int AS n FROM consultas WHERE cuenta_id = $1', [cuentaB.id]);
+    assert.equal(otras.n, 1);
   });
 });
 

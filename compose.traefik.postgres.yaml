@@ -1,0 +1,43 @@
+# Complemento de compose.traefik.yaml para la variante de ensayo de este VPS. Añade la
+# misma base PostgreSQL privada de compose.yaml, con volumen propio y sin publicar puertos:
+# solo la aplicación se conecta por la red interna «privada»; Traefik no la alcanza.
+#
+# Uso:
+#   docker compose -f compose.traefik.yaml -f compose.traefik.postgres.yaml up -d --wait
+#   docker compose -f compose.traefik.yaml -f compose.traefik.postgres.yaml run --rm app node tools/migrar.mjs
+#
+# Define en .env (fuera del repositorio): SITE_DOMAIN, APP_IMAGE y POSTGRES_PASSWORD.
+# Opcionalmente POSTGRES_USER (casa) y POSTGRES_DB (casa_abierta). La clave se incrusta en
+# DATABASE_URL: usa solo letras, dígitos y - _ . ~ (por ejemplo `openssl rand -hex 24`).
+services:
+  app:
+    environment:
+      DATABASE_URL: "postgresql://${POSTGRES_USER:-casa}:${POSTGRES_PASSWORD:?Define POSTGRES_PASSWORD en .env}@postgres:5432/${POSTGRES_DB:-casa_abierta}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - default
+      - privada
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: "${POSTGRES_USER:-casa}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Define POSTGRES_PASSWORD en .env}"
+      POSTGRES_DB: "${POSTGRES_DB:-casa_abierta}"
+    volumes:
+      # Desde PostgreSQL 18 la imagen guarda los datos en /var/lib/postgresql/<versión>/docker.
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    networks:
+      - privada
+volumes:
+  postgres_data:
+networks:
+  privada:
+    internal: true

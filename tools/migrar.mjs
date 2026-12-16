@@ -22,6 +22,137 @@ const historial = `CREATE TABLE IF NOT EXISTS migraciones (
 
 const patronMigracion = /^[0-9]{3}-[a-z0-9]+(?:-[a-z0-9]+)*\.sql$/;
 
+// Rechaza control transaccional propio dentro de un archivo de migración antes de enviarlo al
+// servidor. El ejecutor abre y cierra la transacción de cada archivo; un COMMIT, ROLLBACK,
+// BEGIN o SAVEPOINT intermedio podría confirmar cambios parciales fuera del historial.
+// Se ignoran comentarios (también anidados), cadenas, identificadores entrecomillados,
+// bloques de dólar y cuerpos SQL BEGIN ATOMIC válidos. Solo cuentan las palabras al inicio
+// de una sentencia, para no confundir CASE ... END con un COMMIT.
+function validarControlTransaccional(sql, archivo) {
+  let i = 0;
+  const n = sql.length;
+  let sentencia = [];
+  let cuerpoAtomico = 0;
+
+  const sinCerrar = cierre => { throw new Error(`La migración ${archivo} tiene ${cierre} sin cerrar.`); };
+  const consumirCadena = (comilla, escapes) => {
+    i++;
+    while (i < n) {
+      if (escapes && sql[i] === '\\') { i += 2; continue; }
+      if (sql[i] === comilla) {
+        if (sql[i + 1] === comilla) { i += 2; continue; }
+        i++;
+        return;
+      }
+      i++;
+    }
+    sinCerrar(escapes ? 'una cadena escapada' : 'una cadena');
+  };
+
+  const revisarSentencia = palabras => {
+    if (!palabras.length) return;
+    const [primero, segundo] = palabras;
+    if (cuerpoAtomico > 0) {
+      if (primero === 'BEGIN' && segundo === 'ATOMIC') cuerpoAtomico++;
+      else if (primero === 'END') cuerpoAtomico--;
+      return;
+    }
+    const posicionAtomico = palabras.findIndex((palabra, indice) => palabra === 'BEGIN' && palabras[indice + 1] === 'ATOMIC');
+    if (posicionAtomico !== -1) {
+      // Cuerpo BEGIN ATOMIC de una función o procedimiento SQL estándar.
+      const resto = palabras.slice(posicionAtomico + 2);
+      const cierres = resto.filter(palabra => palabra === 'END').length;
+      const aperturas = resto.filter((palabra, indice) => palabra === 'BEGIN' && resto[indice + 1] === 'ATOMIC').length;
+      cuerpoAtomico = Math.max(0, 1 + aperturas - cierres);
+      return;
+    }
+    let control = null;
+    if (primero === 'BEGIN') control = 'BEGIN';
+    else if (primero === 'START' && segundo === 'TRANSACTION') control = 'START TRANSACTION';
+    else if (primero === 'COMMIT') control = 'COMMIT';
+    else if (primero === 'END') control = 'END';
+    else if (primero === 'ROLLBACK') control = 'ROLLBACK';
+    else if (primero === 'ABORT') control = 'ABORT';
+    else if (primero === 'SAVEPOINT') control = 'SAVEPOINT';
+    else if (primero === 'RELEASE') control = 'RELEASE';
+    else if (primero === 'PREPARE' && segundo === 'TRANSACTION') control = 'PREPARE TRANSACTION';
+    if (control) {
+      throw new Error(`La migración ${archivo} contiene ${control}, un control transaccional incompatible con una transacción por archivo.`);
+    }
+  };
+
+  while (i < n) {
+    const c = sql[i];
+    if (/\s/.test(c)) { i++; continue; }
+    if (c === '-' && sql[i + 1] === '-') {
+      const fin = sql.indexOf('\n', i + 2);
+      i = fin === -1 ? n : fin + 1;
+      continue;
+    }
+    if (c === '/' && sql[i + 1] === '*') {
+      i += 2;
+      let profundidad = 1;
+      while (profundidad > 0 && i < n) {
+        if (sql[i] === '/' && sql[i + 1] === '*') { profundidad++; i += 2; }
+        else if (sql[i] === '*' && sql[i + 1] === '/') { profundidad--; i += 2; }
+        else i++;
+      }
+      if (profundidad > 0) sinCerrar('un comentario de bloque');
+      continue;
+    }
+    if (c === "'") { consumirCadena("'", false); continue; }
+    if (c === '"') {
+      i++;
+      let cerrado = false;
+      while (i < n) {
+        if (sql[i] === '"') {
+          if (sql[i + 1] === '"') { i += 2; continue; }
+          i++;
+          cerrado = true;
+          break;
+        }
+        i++;
+      }
+      if (!cerrado) sinCerrar('un identificador entrecomillado');
+      continue;
+    }
+    if (c === '$') {
+      const resto = sql.slice(i);
+      const etiqueta = /^\$(?:[A-Za-z_\u0080-\uffff][A-Za-z0-9_\u0080-\uffff]*)?\$/.exec(resto);
+      if (etiqueta) {
+        const delimitador = etiqueta[0];
+        const cierre = sql.indexOf(delimitador, i + delimitador.length);
+        if (cierre === -1) sinCerrar('un bloque de dólar');
+        i = cierre + delimitador.length;
+        continue;
+      }
+      i++;
+      continue;
+    }
+    if (/[A-Za-z_\u0080-\uffff]/.test(c)) {
+      const inicio = i;
+      i++;
+      while (i < n && /[A-Za-z0-9_$\u0080-\uffff]/.test(sql[i])) i++;
+      const palabra = sql.slice(inicio, i);
+      if (sql[i] === "'" && (palabra === 'E' || palabra === 'e')) {
+        consumirCadena("'", true);
+        continue;
+      }
+      sentencia.push(palabra.toUpperCase());
+      continue;
+    }
+    if (c === ';') {
+      revisarSentencia(sentencia);
+      sentencia = [];
+      i++;
+      continue;
+    }
+    // Otros símbolos no afectan a la detección de sentencias; se omiten.
+    i++;
+  }
+  revisarSentencia(sentencia);
+}
+
 export function leerMigraciones(directorio = directorioMigraciones) {
   const archivos = readdirSync(directorio).sort();
   const versiones = new Set();
@@ -33,6 +164,7 @@ export function leerMigraciones(directorio = directorioMigraciones) {
     // Se normaliza el salto de línea para que la huella no dependa del sistema de quien hace checkout.
     const sql = readFileSync(join(directorio, archivo), 'utf8').replaceAll('\r\n', '\n');
     if (!sql.trim()) throw new Error(`La migración ${archivo} está vacía.`);
+    validarControlTransaccional(sql, archivo);
     return { version, nombre: archivo.slice(4, -4), archivo, sql,
       sha256: createHash('sha256').update(sql).digest('hex') };
   });

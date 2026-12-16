@@ -1,10 +1,11 @@
 # Variante de ensayo: la imagen precompilada se publica detrás de un Traefik existente
 # por el punto de entrada websecure con el resolutor letsencrypt. compose.yaml sigue
-# siendo la variante con Caddy.
+# siendo la variante con Caddy. Para añadir PostgreSQL privado usa el complemento
+# compose.traefik.postgres.yaml con las mismas opciones -f (ver .env.example).
 #
 # 1. docker build -t realstate-sv-3d:ensayo-<SHA_BASE> .
 # 2. Define SITE_DOMAIN con el subdominio exclusivo de ensayo y APP_IMAGE con esa etiqueta.
-# 3. docker compose -f compose.traefik.yaml up -d --wait
+# 3. docker compose -f compose.traefik.yaml -f compose.traefik.postgres.yaml up -d --wait
 #
 # El proyecto, el router, el servicio y el volumen llevan el sufijo -ensayo para no
 # sustituir ni compartir recursos con el despliegue real del mismo host. SITE_DOMAIN
