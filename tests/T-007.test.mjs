@@ -116,7 +116,7 @@ test('la configuración resuelta publica solo Traefik de ensayo y conserva la im
 // Comprobaciones externas de ensayo. Necesitan el despliegue activo de compose.traefik.yaml
 // con la imagen construida y solo se activan de forma explícita con T007_ENSAYO=1, porque
 // una de ellas recrea el contenedor de ensayo:
-//   T007_ENSAYO=1 SITE_DOMAIN=<subdominio de ensayo> APP_IMAGE=<etiqueta construida> node --test tests/T-007.test.mjs
+//   T007_ENSAYO=1 SITE_DOMAIN=<ensayo> APP_IMAGE=<imagen> T007_OTRO_ORIGEN=<demo de lectura> node --test tests/T-007.test.mjs
 const ensayo = { SITE_DOMAIN: process.env.SITE_DOMAIN ?? '', APP_IMAGE: process.env.APP_IMAGE ?? '' };
 const enEnsayo = { skip: process.env.T007_ENSAYO === '1' ? false : 'Pendiente: despliega compose.traefik.yaml en ensayo y repite con T007_ENSAYO=1, SITE_DOMAIN y APP_IMAGE.' };
 const volumenEnsayo = `${project}_casa_data`;
@@ -148,7 +148,8 @@ function inspeccionarEnsayo(archivos) {
   assert.notEqual(revisar(compose(['exec', '-T', 'app', 'id', '-u'], variables)), '0');
   assert.equal(salud, 'healthy');
   assert.equal(puertos, '{}', 'El contenedor de ensayo no debe publicar puertos.');
-  assert.ok(montajes.includes(`volume ${volumenEnsayo} /app/data`));
+  assert.deepEqual(montajes.filter(Boolean), [`volume ${volumenEnsayo} /app/data`],
+    'El ensayo solo debe montar su propio volumen de datos.');
   assert.equal(revisar(compose(['exec', '-T', 'app', 'sh', '-c', 'printf "%s|%s" "$SITE_ORIGIN" "$TRUST_CADDY"'], variables)), `https://${variables.SITE_DOMAIN}|1`);
   const etiquetas = JSON.parse(dockerInspect(['inspect', id, '--format', '{{json .Config.Labels}}']));
   assert.deepEqual(Object.fromEntries(Object.entries(etiquetas).filter(([clave]) => clave.startsWith('traefik.'))), {
@@ -192,14 +193,36 @@ function inspeccionarEnsayo(archivos) {
   return { id, variables, live, imagen, idImagen, usuario, salud, files };
 }
 
+async function verificarDestinoHTTPS(id, origen) {
+  // Marca efímera en la imagen pública del contenedor de ensayo para identificar el
+  // backend real. La imagen se restaura incluso si la petición llega a otro backend.
+  const marca = randomBytes(16).toString('hex');
+  const foto = '/app/media/muestra/portada.jpg';
+  const backup = '/tmp/t007-portada-' + marca + '.jpg';
+  const preparar = "const fs=require('node:fs'),c=require('node:crypto');const [foto,backup,marca]=process.argv.slice(1);fs.copyFileSync(foto,backup);fs.appendFileSync(foto,marca);console.log(c.createHash('sha256').update(fs.readFileSync(foto)).digest('hex'));";
+  const restaurar = "const fs=require('node:fs');const [foto,backup]=process.argv.slice(1);fs.copyFileSync(backup,foto);fs.unlinkSync(backup);";
+  const huella = dockerInspect(['exec', id, 'node', '-e', preparar, foto, backup, marca]);
+  try {
+    const respuesta = await fetch(origen + '/media/muestra/portada.jpg?t007=' + marca,
+      { cache: 'no-store', signal: AbortSignal.timeout(20_000) });
+    assert.equal(respuesta.status, 200);
+    const bytes = Buffer.from(await respuesta.arrayBuffer());
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), huella,
+      'La respuesta HTTPS no proviene del contenedor de ensayo inspeccionado.');
+  } finally {
+    dockerInspect(['exec', id, 'node', '-e', restaurar, foto, backup]);
+  }
+}
+
 test('ensayo: el contenedor activo usa la imagen por commit, el usuario de la imagen, el volumen de ensayo, las etiquetas de Traefik y está sano', enEnsayo, t => {
   const { id, imagen, idImagen, usuario, salud, files } = inspeccionarEnsayo();
   t.diagnostic(`Contenedor ${id.slice(0, 12)} · ${imagen} (${idImagen.replace('sha256:', '').slice(0, 12)}) · usuario ${usuario} · volumen ${volumenEnsayo} en /app/data · ${salud} · Compose: ${files.join(', ')}`);
 });
 
 test('ensayo: HTTPS sirve con certificado válido, HTTP redirige a HTTPS y /salud responde ok', enEnsayo, async t => {
-  const { variables: { SITE_DOMAIN } } = inspeccionarEnsayo();
+  const { id, variables: { SITE_DOMAIN } } = inspeccionarEnsayo();
   const origen = 'https://' + SITE_DOMAIN;
+  await verificarDestinoHTTPS(id, origen);
   const salud = await fetch(`${origen}/salud`, { signal: AbortSignal.timeout(20_000) });
   assert.equal(salud.status, 200);
   assert.deepEqual(await salud.json(), { estado: 'ok' });
@@ -224,6 +247,7 @@ async function verificarPersistencia(t, archivos) {
   // Cada prueba valida el despliegue por sí misma antes de escribir o recrear.
   // Un fallo de una prueba anterior no detiene automáticamente las siguientes en node:test.
   const { id: antes, variables, live } = inspeccionarEnsayo(archivos);
+  await verificarDestinoHTTPS(antes, 'https://' + variables.SITE_DOMAIN);
   const ejecutar = orden => revisar(live(['exec', '-T', 'app', 'sh', '-c', orden]));
   const archivo = '/app/data/testigo-t007-' + randomBytes(8).toString('hex') + '.txt';
   // Un contenido distinto en cada ejecución demuestra que lo leído se escribió antes de recrear.
@@ -245,6 +269,7 @@ async function verificarPersistencia(t, archivos) {
       try { estado = (await fetch(`https://${variables.SITE_DOMAIN}/salud`, { signal: AbortSignal.timeout(15_000) })).status; }
       catch (error) { estado = error.name; }
     } while (estado !== 200);
+    await verificarDestinoHTTPS(despues, 'https://' + variables.SITE_DOMAIN);
     t.diagnostic(`Contenedor ${antes.slice(0, 12)} recreado como ${despues.slice(0, 12)} · testigo ${testigo} conservado en /app/data del volumen ${volumenEnsayo} · /salud por HTTPS respondió 200 en el intento ${intento}`);
   } finally {
     live(['exec', '-T', 'app', 'rm', '-f', archivo]);
@@ -275,4 +300,15 @@ test('ensayo: una superposición con usuario root se rechaza sin recrear ni escr
   assert.equal(dockerInspect(['ps', '--no-trunc', '-q', '--filter',
     'label=com.docker.compose.project=' + project, '--filter', 'label=com.docker.compose.service=app']), id);
   assert.equal(dockerInspect(['exec', id, 'ls', '-a', '/app/data']), antes);
+});
+
+test('ensayo: otro backend que responde salud ok se rechaza como destino', enEnsayo, async () => {
+  const otro = process.env.T007_OTRO_ORIGEN;
+  assert.ok(otro, 'Indica T007_OTRO_ORIGEN con una demo autorizada para lectura.');
+  const { id, variables } = inspeccionarEnsayo();
+  assert.notEqual(new URL(otro).hostname, variables.SITE_DOMAIN);
+  const salud = await fetch(otro + '/salud', { signal: AbortSignal.timeout(20_000) });
+  assert.equal(salud.status, 200);
+  assert.deepEqual(await salud.json(), { estado: 'ok' });
+  await assert.rejects(() => verificarDestinoHTTPS(id, otro), /no proviene del contenedor de ensayo/);
 });
