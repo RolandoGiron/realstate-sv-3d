@@ -34,7 +34,7 @@ const pending = 'Docker Compose no está disponible. Pendiente: docker compose -
 
 let temp;
 after(() => { if (temp) rmSync(temp, { recursive: true, force: true }); });
-function compose(args, variables, timeout = 60_000) {
+function compose(args, variables, timeout = 60_000, files = [composeFile]) {
   if (!temp) {
     temp = mkdtempSync(join(tmpdir(), 't007-compose-'));
     writeFileSync(join(temp, 'vacia.env'), '');
@@ -42,7 +42,7 @@ function compose(args, variables, timeout = 60_000) {
   // Un archivo de entorno vacío evita leer el .env local; se descartan las variables
   // heredadas del shell para que cada caso reciba solo las suyas.
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(SITE_DOMAIN|APP_IMAGE|COMPOSE_)/.test(key)));
-  return spawnSync(docker, ['compose', '-f', composeFile, '--env-file', join(temp, 'vacia.env'), ...args],
+  return spawnSync(docker, ['compose', ...files.flatMap(file => ['-f', file]), '--env-file', join(temp, 'vacia.env'), ...args],
     { cwd: root, env: { ...env, ...variables }, encoding: 'utf8', windowsHide: true, timeout });
 }
 
@@ -134,10 +134,11 @@ function dockerInspect(args) {
   return revisar(spawnSync(docker, args, { encoding: 'utf8', windowsHide: true, timeout: 30_000 }));
 }
 
-test('ensayo: el contenedor activo usa la imagen por commit, el usuario de la imagen, el volumen de ensayo, las etiquetas de Traefik y está sano', enEnsayo, t => {
+function inspeccionarEnsayo() {
   const variables = requerirEnsayo();
   assert.match(variables.APP_IMAGE, /^realstate-sv-3d:ensayo-[0-9a-f]{40}$/, 'APP_IMAGE debe ser la etiqueta realstate-sv-3d:ensayo-<SHA_BASE> construida por commit.');
-  const id = revisar(compose(['ps', '-q', 'app'], variables));
+  const id = dockerInspect(['ps', '--no-trunc', '-q', '--filter', 'label=com.docker.compose.project=' + project,
+    '--filter', 'label=com.docker.compose.service=app']);
   assert.match(id, /^[0-9a-f]{64}$/);
   const [imagen, idImagen, usuario, salud, puertos, ...montajes] = dockerInspect(['inspect', id, '--format',
     '{{.Config.Image}}\n{{.Image}}\n{{.Config.User}}\n{{.State.Health.Status}}\n{{json .HostConfig.PortBindings}}\n{{range .Mounts}}{{.Type}} {{.Name}} {{.Destination}}\n{{end}}']).split('\n');
@@ -157,11 +158,29 @@ test('ensayo: el contenedor activo usa la imagen por commit, el usuario de la im
     [`${router}.tls.certresolver`]: 'letsencrypt',
     [`${service}.loadbalancer.server.port`]: '3000'
   });
-  t.diagnostic(`Contenedor ${id.slice(0, 12)} · ${imagen} (${idImagen.replace('sha256:', '').slice(0, 12)}) · usuario ${usuario} · volumen ${volumenEnsayo} en /app/data · ${salud}`);
+  assert.equal(etiquetas['com.docker.compose.project'], project);
+  const files = etiquetas['com.docker.compose.project.config_files']?.split(',');
+  assert.ok(files?.length && files.every(file => existsSync(file)), 'Faltan los archivos Compose del despliegue activo.');
+  const live = (args, timeout) => compose(args, variables, timeout, files);
+  const config = JSON.parse(revisar(live(['config', '--format', 'json'])));
+  assert.equal(config.name, project);
+  assert.equal(config.services.app.image, imagen);
+  assert.equal(config.services.app.environment.SITE_ORIGIN, 'https://' + variables.SITE_DOMAIN);
+  assert.equal(config.services.app.environment.TRUST_CADDY, '1');
+  assert.equal(config.services.app.ports, undefined);
+  const redes = Object.keys(JSON.parse(dockerInspect(['inspect', id, '--format', '{{json .NetworkSettings.Networks}}']))).sort();
+  const previstas = Object.keys(config.services.app.networks).map(key => config.networks[key].name).sort();
+  assert.deepEqual(redes, previstas, 'La configuración resuelta debe conservar las redes activas.');
+  return { id, variables, live, imagen, idImagen, usuario, salud, files };
+}
+
+test('ensayo: el contenedor activo usa la imagen por commit, el usuario de la imagen, el volumen de ensayo, las etiquetas de Traefik y está sano', enEnsayo, t => {
+  const { id, imagen, idImagen, usuario, salud, files } = inspeccionarEnsayo();
+  t.diagnostic(`Contenedor ${id.slice(0, 12)} · ${imagen} (${idImagen.replace('sha256:', '').slice(0, 12)}) · usuario ${usuario} · volumen ${volumenEnsayo} en /app/data · ${salud} · Compose: ${files.join(', ')}`);
 });
 
 test('ensayo: HTTPS sirve con certificado válido, HTTP redirige a HTTPS y /salud responde ok', enEnsayo, async t => {
-  const { SITE_DOMAIN } = requerirEnsayo();
+  const { variables: { SITE_DOMAIN } } = inspeccionarEnsayo();
   const origen = 'https://' + SITE_DOMAIN;
   const salud = await fetch(`${origen}/salud`, { signal: AbortSignal.timeout(20_000) });
   assert.equal(salud.status, 200);
@@ -184,17 +203,18 @@ test('ensayo: HTTPS sirve con certificado válido, HTTP redirige a HTTPS y /salu
 });
 
 test('ensayo: un archivo testigo de /app/data persiste tras recrear el contenedor y este vuelve a responder por HTTPS', enEnsayo, async t => {
-  const variables = requerirEnsayo();
-  const ejecutar = orden => revisar(compose(['exec', '-T', 'app', 'sh', '-c', orden], variables));
-  const antes = revisar(compose(['ps', '-q', 'app'], variables));
-  const archivo = '/app/data/testigo-t007.txt';
+  // Cada prueba valida el despliegue por sí misma antes de escribir o recrear.
+  // Un fallo de una prueba anterior no detiene automáticamente las siguientes en node:test.
+  const { id: antes, variables, live } = inspeccionarEnsayo();
+  const ejecutar = orden => revisar(live(['exec', '-T', 'app', 'sh', '-c', orden]));
+  const archivo = '/app/data/testigo-t007-' + randomBytes(8).toString('hex') + '.txt';
   // Un contenido distinto en cada ejecución demuestra que lo leído se escribió antes de recrear.
   const testigo = randomBytes(8).toString('hex');
   ejecutar(`printf '%s\\n' '${testigo}' > ${archivo}`);
   try {
     // La comprobación de salud de la imagen tarda 30 s en informar, por eso el plazo es mayor.
-    revisar(compose(['up', '-d', '--force-recreate', '--wait'], variables, 180_000));
-    const despues = revisar(compose(['ps', '-q', 'app'], variables));
+    revisar(live(['up', '-d', '--force-recreate', '--wait'], 180_000));
+    const despues = revisar(live(['ps', '-q', 'app']));
     assert.notEqual(despues, antes, 'docker compose debió recrear el contenedor.');
     assert.equal(ejecutar(`cat ${archivo}`), testigo);
     // Traefik actualiza su configuración un instante después de sustituir el contenedor.
@@ -208,6 +228,6 @@ test('ensayo: un archivo testigo de /app/data persiste tras recrear el contenedo
     } while (estado !== 200);
     t.diagnostic(`Contenedor ${antes.slice(0, 12)} recreado como ${despues.slice(0, 12)} · testigo ${testigo} conservado en /app/data del volumen ${volumenEnsayo} · /salud por HTTPS respondió 200 en el intento ${intento}`);
   } finally {
-    compose(['exec', '-T', 'app', 'rm', '-f', archivo], variables);
+    live(['exec', '-T', 'app', 'rm', '-f', archivo]);
   }
 });
