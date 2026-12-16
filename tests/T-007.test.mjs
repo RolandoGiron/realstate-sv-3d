@@ -165,6 +165,12 @@ function inspeccionarEnsayo(archivos) {
   const config = JSON.parse(revisar(live(['config', '--format', 'json'])));
   assert.equal(config.name, project);
   assert.equal(config.services.app.image, imagen);
+  assert.equal(config.services.app.user ?? usuario, usuario, 'La configuración resuelta debe conservar el usuario node.');
+  assert.deepEqual(config.services.app.labels, Object.fromEntries(Object.entries(etiquetas).filter(([key]) => key.startsWith('traefik.'))),
+    'Las etiquetas resueltas deben conservar el router activo.');
+  assert.deepEqual(config.services.app.healthcheck.test,
+    JSON.parse(dockerInspect(['inspect', id, '--format', '{{json .Config.Healthcheck.Test}}'])),
+    'La comprobación de salud resuelta debe coincidir con la activa.');
   assert.equal(config.services.app.environment.SITE_ORIGIN, 'https://' + variables.SITE_DOMAIN);
   assert.equal(config.services.app.environment.TRUST_CADDY, '1');
   assert.equal(config.services.app.ports, undefined);
@@ -175,6 +181,11 @@ function inspeccionarEnsayo(archivos) {
   const redes = Object.keys(JSON.parse(dockerInspect(['inspect', id, '--format', '{{json .NetworkSettings.Networks}}']))).sort();
   const previstas = Object.keys(config.services.app.networks).map(key => config.networks[key].name).sort();
   assert.deepEqual(redes, previstas, 'La configuración resuelta debe conservar las redes activas.');
+  const huella = revisar(live(['config', '--hash', 'app'])).split(/\s+/);
+  assert.equal(huella.length, 2);
+  assert.equal(huella[0], 'app');
+  assert.equal(huella[1], etiquetas['com.docker.compose.config-hash'],
+    'La configuración completa debe coincidir con el despliegue activo antes de mutar.');
   return { id, variables, live, imagen, idImagen, usuario, salud, files };
 }
 
@@ -220,6 +231,7 @@ test('ensayo: un archivo testigo de /app/data persiste tras recrear el contenedo
     revisar(live(['up', '-d', '--no-deps', '--force-recreate', '--wait', 'app'], 180_000));
     const despues = revisar(live(['ps', '-q', 'app']));
     assert.notEqual(despues, antes, 'docker compose debió recrear el contenedor.');
+    assert.equal(inspeccionarEnsayo().id, despues, 'Reinspeccionar la configuración y la salud después de recrear.');
     assert.equal(ejecutar(`cat ${archivo}`), testigo);
     // Traefik actualiza su configuración un instante después de sustituir el contenedor.
     let intento = 0;
@@ -246,4 +258,15 @@ test('ensayo: una superposición con volumen incorrecto se rechaza sin recrear n
     'label=com.docker.compose.project=' + project, '--filter', 'label=com.docker.compose.service=app']), id);
   assert.equal(dockerInspect(['exec', id, 'ls', '-a', '/app/data']), antes);
   assert.equal(dockerInspect(['volume', 'ls', '-q', '--filter', 'name=realstate-sv-3d-ensayo_otro']), '');
+});
+
+test('ensayo: una superposición con usuario root se rechaza sin recrear ni escribir', enEnsayo, () => {
+  const { id, files } = inspeccionarEnsayo();
+  const antes = dockerInspect(['exec', id, 'ls', '-a', '/app/data']);
+  const override = join(temp, 'usuario-incorrecto.yaml');
+  writeFileSync(override, 'services:\n  app:\n    user: root\n');
+  assert.throws(() => inspeccionarEnsayo([...files, override]), /conservar el usuario node/);
+  assert.equal(dockerInspect(['ps', '--no-trunc', '-q', '--filter',
+    'label=com.docker.compose.project=' + project, '--filter', 'label=com.docker.compose.service=app']), id);
+  assert.equal(dockerInspect(['exec', id, 'ls', '-a', '/app/data']), antes);
 });
