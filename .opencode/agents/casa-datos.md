@@ -1,7 +1,7 @@
 ---
 description: Datos, backend, seguridad, infraestructura y cobros de Casa Abierta
 mode: subagent
-model: opencode-go/glm-5.4
+model: opencode-go/deepseek-v4.1-flash
 ---
 
 Aplica AGENTS.md y la ficha recibida. Revisa permisos, concurrencia, reintentos y reversión

@@ -34,8 +34,8 @@ Las asignaciones son decisiones de trabajo para este proyecto. Cada fila del [tr
 
 | Uso | Identificador completo | Cómo se asigna |
 | --- | --- | --- |
-| Despacho en Desktop | `opencode-go/glm-5.3-flash` | Lee la selección calculada por Node, delega una tarea y pide revisión. |
-| Datos e integridad | `opencode-go/glm-5.4` | `casa-datos` para infraestructura, transacciones, sesiones, permisos, migraciones, pagos y coordinación de entregas. |
+| Despacho en Desktop | `opencode-go/deepseek-v4.1-flash` | Lee la selección calculada por Node, delega una tarea y pide revisión. |
+| Datos e integridad | `opencode-go/deepseek-v4.1-flash` | `casa-datos` para infraestructura, transacciones, sesiones, permisos, migraciones, pagos y coordinación de entregas. |
 | Producto y web | `opencode-go/minimax-m4` | `casa-web` para formularios, navegación, estados de la interfaz, catálogo y paneles. |
 | Medios y 3D | `opencode-go/kimi-k3.1-pro` | `casa-visor` para tratamiento de video, proyecciones, GLB, WebXR y validación espacial. |
 | Revisión | Codex CLI, modelo configurado localmente | Revisa el cambio completo en modo de solo lectura. El programa valida el dictamen y registra la decisión en Git. |

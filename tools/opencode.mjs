@@ -251,7 +251,7 @@ function main() {
   }
   if (action === 'modelos') {
     const models = new Set([...tasks.values()].map(t=>t.model));
-    models.add('opencode-go/glm-5.3-flash');
+    models.add('opencode-go/deepseek-v4.1-flash');
     checkModels(models);
     console.log('Catálogo Go verificado', ...models);
     console.log('Revisor disponible:', run(codexClient(), ['--version']));

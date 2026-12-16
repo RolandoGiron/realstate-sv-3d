@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 // Solo se precarga en el checkout temporal. Git y node --test se ejecutan de verdad.
 const original = processTools.spawnSync;
 const success = stdout => ({ status:0, stdout });
-const model = 'opencode-go/glm-5.4';
+const model = 'opencode-go/deepseek-v4.1-flash';
 const tracker = 'docs/tracker-plataforma-inmobiliaria.md';
 const testFile = 'tests/T-007.test.mjs';
 

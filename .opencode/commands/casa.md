@@ -1,6 +1,6 @@
 ---
 description: Ejecutar una tarea disponible de Casa Abierta y pedir revisión a Codex
-model: opencode-go/glm-5.3-flash
+model: opencode-go/deepseek-v4.1-flash
 ---
 
 Coordina una única tarea desde la raíz de este proyecto. Este comando no requiere argumentos.
