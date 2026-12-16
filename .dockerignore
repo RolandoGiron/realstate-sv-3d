@@ -5,6 +5,9 @@
 !public/**
 !tools/
 !tools/gestionar.mjs
+!tools/migrar.mjs
+!migraciones/
+!migraciones/**
 !media/
 !media/muestra/
 !media/muestra/**
@@ -12,3 +15,4 @@
 !config/muestra.json
 !server.mjs
 !package.json
+!package-lock.json

@@ -1,3 +1,15 @@
+# Variante con Caddy como punto de entrada HTTPS. La base de datos vive en un contenedor
+# propio, con su volumen, dentro de la red interna «privada»: no publica puertos, no tiene
+# salida a Internet y solo la aplicación se conecta a ella. El proxy «web» no pertenece a
+# esa red y no puede alcanzarla.
+#
+# Define en .env (fuera del repositorio): SITE_DOMAIN y POSTGRES_PASSWORD. Opcionalmente
+# POSTGRES_USER (casa) y POSTGRES_DB (casa_abierta). Compose forma con ellos DATABASE_URL
+# para la aplicación, de modo que la base y la aplicación no pueden discrepar. La clave se
+# incrusta en una dirección: usa solo letras, dígitos y - _ . ~ (por ejemplo
+# `openssl rand -hex 24`).
+#
+# Migraciones con la pila activa: docker compose run --rm app node tools/migrar.mjs
 services:
   app:
     build: .
@@ -7,6 +19,7 @@ services:
       SITE_ORIGIN: "https://${SITE_DOMAIN:?Define SITE_DOMAIN en .env}"
       CASA_CONFIG: "${CASA_CONFIG:-config/muestra.json}"
       TRUST_CADDY: "1"
+      DATABASE_URL: "postgresql://${POSTGRES_USER:-casa}:${POSTGRES_PASSWORD:?Define POSTGRES_PASSWORD en .env}@postgres:5432/${POSTGRES_DB:-casa_abierta}"
     volumes:
       - casa_data:/app/data
       - ./config:/app/config:ro
@@ -16,6 +29,30 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - default
+      - privada
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: "${POSTGRES_USER:-casa}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Define POSTGRES_PASSWORD en .env}"
+      POSTGRES_DB: "${POSTGRES_DB:-casa_abierta}"
+    volumes:
+      # Desde PostgreSQL 18 la imagen guarda los datos en /var/lib/postgresql/<versión>/docker.
+      - postgres_data:/var/lib/postgresql
+    # La sonda usa TCP: durante la inicialización el servidor temporal solo escucha el socket local.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    networks:
+      - privada
   web:
     image: caddy:2-alpine
     restart: unless-stopped
@@ -35,3 +72,7 @@ volumes:
   casa_data:
   caddy_data:
   caddy_config:
+  postgres_data:
+networks:
+  privada:
+    internal: true
