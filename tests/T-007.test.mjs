@@ -6,6 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connect } from 'node:tls';
+import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 
 // T-007 valida la variante Traefik con el CLI de Docker Compose, que no necesita el
@@ -204,7 +205,7 @@ async function verificarDestinoHTTPS(id, origen) {
   const huella = dockerInspect(['exec', id, 'node', '-e', preparar, foto, backup, marca]);
   try {
     const respuesta = await fetch(origen + '/media/muestra/portada.jpg?t007=' + marca,
-      { cache: 'no-store', signal: AbortSignal.timeout(20_000) });
+      { redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(20_000) });
     assert.equal(respuesta.status, 200);
     const bytes = Buffer.from(await respuesta.arrayBuffer());
     assert.equal(createHash('sha256').update(bytes).digest('hex'), huella,
@@ -311,4 +312,19 @@ test('ensayo: otro backend que responde salud ok se rechaza como destino', enEns
   assert.equal(salud.status, 200);
   assert.deepEqual(await salud.json(), { estado: 'ok' });
   await assert.rejects(() => verificarDestinoHTTPS(id, otro), /no proviene del contenedor de ensayo/);
+});
+
+test('ensayo: una redirección al backend correcto se rechaza como destino', enEnsayo, async t => {
+  const { id, variables } = inspeccionarEnsayo();
+  let solicitudes = 0;
+  const redirector = createServer((req, res) => {
+    solicitudes++;
+    res.writeHead(302, { Location: 'https://' + variables.SITE_DOMAIN + req.url });
+    res.end();
+  });
+  await new Promise(resolve => redirector.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => redirector.close(resolve)));
+  await assert.rejects(() => verificarDestinoHTTPS(id, 'http://127.0.0.1:' + redirector.address().port),
+    error => error.cause?.message === 'unexpected redirect');
+  assert.equal(solicitudes, 1);
 });
