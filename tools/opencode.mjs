@@ -139,7 +139,8 @@ function codexClient() {
 }
 
 function checkModels(models) {
-  const available = new Set(run(goClient(), ['models'], { timeout: 45_000 }).split(/\s+/));
+  const options = process.env.CASA_OPENCODE_STANDALONE === '1' ? ['--standalone'] : [];
+  const available = new Set(run(goClient(), ['models', ...options], { timeout: 45_000 }).split(/\s+/));
   for (const model of models) {
     requireValue(available.has(model), `Falta ${model}. Revisa /connect y /models en OpenCode Go.`);
   }
@@ -273,7 +274,8 @@ function main() {
     checkModels([task.model]);
     requireValue(checkWorkspace(task) === head, 'La rama cambió antes de ejecutar.');
     console.log(`${task.id} · ${task.model} · ${head.slice(0,8)}`);
-    run(goClient(), ['run','--model',task.model,'--title',`Casa Abierta · ${task.id}`,instructions(task,head)],
+    const options = process.env.CASA_OPENCODE_STANDALONE === '1' ? ['--standalone'] : [];
+    run(goClient(), ['run',...options,'--model',task.model,'--title',`Casa Abierta · ${task.id}`,instructions(task,head)],
       { stdio:'inherit' });
     const updated = read(tracker);
     const implemented = parseTracker(updated).get(task.id);

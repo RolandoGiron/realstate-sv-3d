@@ -19,6 +19,8 @@ El proyecto y sus pruebas requieren Node 24 o posterior. Tener Node dentro del c
 
 El lanzador añade los directorios locales de Node, OpenCode y Codex al PATH antes de abrir el programa. Así, los subagentes pueden ejecutar los comandos Node de las fichas. Inicia OpenCode con `bash tools/casa.sh abrir` después de instalar el entorno.
 
+En este VPS se usa `--standalone` para evitar conflictos con el puerto del servicio compartido de otra sesión. La apertura, la consulta del catálogo y las ejecuciones directas respetan ese modo. Se conserva el almacén del mismo usuario para conexiones e historial.
+
 OpenCode se busca en `~/.opencode/bin`, `~/.local/bin` y el PATH. Codex se busca en `~/.local/bin` y el PATH. Para ubicaciones personalizadas configura `OPENCODE_BIN` y `CODEX_BIN` con rutas al ejecutable, sin argumentos.
 
 ## Conexiones y permisos

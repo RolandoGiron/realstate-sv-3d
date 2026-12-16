@@ -5,6 +5,7 @@ set -euo pipefail
 project_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 runtime_dir="${XDG_DATA_HOME:-$HOME/.local/share}/casa-abierta"
 export PATH="$runtime_dir/node/bin:$HOME/.opencode/bin:$HOME/.local/bin:$PATH"
+export CASA_OPENCODE_STANDALONE=1
 cd -- "$project_dir"
 
 valid_node() {
@@ -39,6 +40,7 @@ install_node() {
   # No reemplazar una instalación existente si el usuario está investigando un fallo.
   [[ ! -e "$runtime_dir/node" ]] || { printf 'Revisa la instalación existente en %s/node.\n' "$runtime_dir" >&2; exit 1; }
   mv -- "$work/node" "$runtime_dir/node"
+  hash -r
   valid_node
   printf 'Node instalado para este usuario: %s\n' "$(node --version)"
 }
@@ -60,7 +62,7 @@ case "$action" in
     done
     node tools/opencode.mjs estado
     ;;
-  abrir) exec opencode "$project_dir" ;;
+  abrir) exec opencode --standalone "$project_dir" ;;
   pruebas) exec node --test 'tests/*.test.mjs' ;;
   estado|modelos|ficha|preparar|ejecutar|revisar) exec node tools/opencode.mjs "$action" "$@" ;;
   *) printf 'Usa instalar, diagnostico, abrir, pruebas, estado, modelos, ficha, preparar, ejecutar o revisar.\n' >&2; exit 1 ;;
