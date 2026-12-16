@@ -1,0 +1,41 @@
+# Variante de ensayo: la imagen precompilada se publica detrás de un Traefik existente
+# por el punto de entrada websecure con el resolutor letsencrypt. compose.yaml sigue
+# siendo la variante con Caddy.
+#
+# 1. docker build -t realstate-sv-3d:ensayo-<SHA_BASE> .
+# 2. Define SITE_DOMAIN con el subdominio exclusivo de ensayo y APP_IMAGE con esa etiqueta.
+# 3. docker compose -f compose.traefik.yaml up -d --wait
+#
+# El proyecto, el router, el servicio y el volumen llevan el sufijo -ensayo para no
+# sustituir ni compartir recursos con el despliegue real del mismo host. El contenedor
+# no publica puertos: solo lo alcanza Traefik. Conserva el usuario de la imagen (node)
+# y guarda la base en el volumen /app/data. Si Traefik corre como contenedor, añade en
+# un archivo de superposición la red externa que comparte con él.
+name: realstate-sv-3d-ensayo
+
+services:
+  app:
+    image: "${APP_IMAGE:?Define APP_IMAGE con la imagen local precompilada por commit}"
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    environment:
+      SITE_ORIGIN: "https://${SITE_DOMAIN:?Define SITE_DOMAIN con el subdominio exclusivo de ensayo}"
+      # Traefik reenvía la IP del visitante en X-Real-IP.
+      TRUST_CADDY: "1"
+    volumes:
+      - casa_data:/app/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/salud').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.realstate-sv-3d-ensayo.rule: "Host(`${SITE_DOMAIN}`)"
+      traefik.http.routers.realstate-sv-3d-ensayo.entrypoints: websecure
+      traefik.http.routers.realstate-sv-3d-ensayo.tls.certresolver: letsencrypt
+      traefik.http.services.realstate-sv-3d-ensayo.loadbalancer.server.port: "3000"
+
+volumes:
+  casa_data:
