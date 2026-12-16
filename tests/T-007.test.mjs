@@ -183,6 +183,20 @@ function inspeccionarEnsayo(archivos) {
   assert.equal(montaje?.type, 'volume', 'La recreación debe conservar el volumen de datos.');
   assert.equal(config.volumes[montaje.source]?.name, volumenEnsayo,
     'El volumen resuelto debe coincidir con el volumen activo antes de escribir o recrear.');
+  const baseConfig = JSON.parse(revisar(compose(['config', '--format', 'json'], variables)));
+  assert.deepEqual(config.volumes, baseConfig.volumes,
+    'La superposición debe conservar la definición versionada del volumen, sin enlaces a datos compartidos.');
+  const esperado = { ...baseConfig.services.app };
+  const resuelto = { ...config.services.app };
+  delete esperado.networks;
+  delete resuelto.networks;
+  assert.deepEqual(resuelto, esperado, 'La superposición del ensayo solo puede adaptar las redes.');
+  const [volumen] = JSON.parse(dockerInspect(['volume', 'inspect', volumenEnsayo]));
+  assert.equal(volumen.Driver, 'local');
+  assert.equal(volumen.Scope, 'local');
+  assert.equal(Object.keys(volumen.Options ?? {}).length, 0, 'El volumen activo debe ser local y sin opciones de montaje compartido.');
+  assert.equal(volumen.Labels?.['com.docker.compose.project'], project);
+  assert.equal(volumen.Labels?.['com.docker.compose.volume'], 'casa_data');
   const redes = Object.keys(JSON.parse(dockerInspect(['inspect', id, '--format', '{{json .NetworkSettings.Networks}}']))).sort();
   const previstas = Object.keys(config.services.app.networks).map(key => config.networks[key].name).sort();
   assert.deepEqual(redes, previstas, 'La configuración resuelta debe conservar las redes activas.');
@@ -224,7 +238,7 @@ test('ensayo: HTTPS sirve con certificado válido, HTTP redirige a HTTPS y /salu
   const { id, variables: { SITE_DOMAIN } } = inspeccionarEnsayo();
   const origen = 'https://' + SITE_DOMAIN;
   await verificarDestinoHTTPS(id, origen);
-  const salud = await fetch(`${origen}/salud`, { signal: AbortSignal.timeout(20_000) });
+  const salud = await fetch(`${origen}/salud`, { redirect: 'error', signal: AbortSignal.timeout(20_000) });
   assert.equal(salud.status, 200);
   assert.deepEqual(await salud.json(), { estado: 'ok' });
   const redireccion = await fetch(`http://${SITE_DOMAIN}/salud`, { redirect: 'manual', signal: AbortSignal.timeout(20_000) });
@@ -267,7 +281,12 @@ async function verificarPersistencia(t, archivos) {
     do {
       assert.ok(intento < 10, `Tras recrear, /salud por HTTPS no respondió 200: ${estado}.`);
       if (intento++) await new Promise(resolve => setTimeout(resolve, 2000));
-      try { estado = (await fetch(`https://${variables.SITE_DOMAIN}/salud`, { signal: AbortSignal.timeout(15_000) })).status; }
+      try {
+        const respuesta = await fetch(`https://${variables.SITE_DOMAIN}/salud`,
+          { redirect: 'error', signal: AbortSignal.timeout(15_000) });
+        estado = respuesta.status;
+        if (estado === 200) assert.deepEqual(await respuesta.json(), { estado: 'ok' });
+      }
       catch (error) { estado = error.name; }
     } while (estado !== 200);
     await verificarDestinoHTTPS(despues, 'https://' + variables.SITE_DOMAIN);
@@ -327,4 +346,15 @@ test('ensayo: una redirección al backend correcto se rechaza como destino', enE
   await assert.rejects(() => verificarDestinoHTTPS(id, 'http://127.0.0.1:' + redirector.address().port),
     error => error.cause?.message === 'unexpected redirect');
   assert.equal(solicitudes, 1);
+});
+
+test('ensayo: enlazar el volumen a datos compartidos se rechaza antes de mutar', enEnsayo, async t => {
+  const { id, files } = inspeccionarEnsayo();
+  const antes = dockerInspect(['exec', id, 'ls', '-a', '/app/data']);
+  const override = join(temp, 'montaje-compartido.yaml');
+  writeFileSync(override, 'volumes:\n  casa_data:\n    driver_opts:\n      type: none\n      o: bind\n      device: /tmp/t007-datos-ajenos\n');
+  await assert.rejects(() => verificarPersistencia(t, [...files, override]), /sin enlaces a datos compartidos/);
+  assert.equal(dockerInspect(['ps', '--no-trunc', '-q', '--filter',
+    'label=com.docker.compose.project=' + project, '--filter', 'label=com.docker.compose.service=app']), id);
+  assert.equal(dockerInspect(['exec', id, 'ls', '-a', '/app/data']), antes);
 });
