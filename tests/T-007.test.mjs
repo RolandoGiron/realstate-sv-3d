@@ -134,7 +134,7 @@ function dockerInspect(args) {
   return revisar(spawnSync(docker, args, { encoding: 'utf8', windowsHide: true, timeout: 30_000 }));
 }
 
-function inspeccionarEnsayo() {
+function inspeccionarEnsayo(archivos) {
   const variables = requerirEnsayo();
   assert.match(variables.APP_IMAGE, /^realstate-sv-3d:ensayo-[0-9a-f]{40}$/, 'APP_IMAGE debe ser la etiqueta realstate-sv-3d:ensayo-<SHA_BASE> construida por commit.');
   const id = dockerInspect(['ps', '--no-trunc', '-q', '--filter', 'label=com.docker.compose.project=' + project,
@@ -159,7 +159,7 @@ function inspeccionarEnsayo() {
     [`${service}.loadbalancer.server.port`]: '3000'
   });
   assert.equal(etiquetas['com.docker.compose.project'], project);
-  const files = etiquetas['com.docker.compose.project.config_files']?.split(',');
+  const files = archivos ?? etiquetas['com.docker.compose.project.config_files']?.split(',');
   assert.ok(files?.length && files.every(file => existsSync(file)), 'Faltan los archivos Compose del despliegue activo.');
   const live = (args, timeout) => compose(args, variables, timeout, files);
   const config = JSON.parse(revisar(live(['config', '--format', 'json'])));
@@ -168,6 +168,10 @@ function inspeccionarEnsayo() {
   assert.equal(config.services.app.environment.SITE_ORIGIN, 'https://' + variables.SITE_DOMAIN);
   assert.equal(config.services.app.environment.TRUST_CADDY, '1');
   assert.equal(config.services.app.ports, undefined);
+  const montaje = config.services.app.volumes?.find(mount => mount.target === '/app/data');
+  assert.equal(montaje?.type, 'volume', 'La recreación debe conservar el volumen de datos.');
+  assert.equal(config.volumes[montaje.source]?.name, volumenEnsayo,
+    'El volumen resuelto debe coincidir con el volumen activo antes de escribir o recrear.');
   const redes = Object.keys(JSON.parse(dockerInspect(['inspect', id, '--format', '{{json .NetworkSettings.Networks}}']))).sort();
   const previstas = Object.keys(config.services.app.networks).map(key => config.networks[key].name).sort();
   assert.deepEqual(redes, previstas, 'La configuración resuelta debe conservar las redes activas.');
@@ -213,7 +217,7 @@ test('ensayo: un archivo testigo de /app/data persiste tras recrear el contenedo
   ejecutar(`printf '%s\\n' '${testigo}' > ${archivo}`);
   try {
     // La comprobación de salud de la imagen tarda 30 s en informar, por eso el plazo es mayor.
-    revisar(live(['up', '-d', '--force-recreate', '--wait'], 180_000));
+    revisar(live(['up', '-d', '--no-deps', '--force-recreate', '--wait', 'app'], 180_000));
     const despues = revisar(live(['ps', '-q', 'app']));
     assert.notEqual(despues, antes, 'docker compose debió recrear el contenedor.');
     assert.equal(ejecutar(`cat ${archivo}`), testigo);
@@ -230,4 +234,16 @@ test('ensayo: un archivo testigo de /app/data persiste tras recrear el contenedo
   } finally {
     live(['exec', '-T', 'app', 'rm', '-f', archivo]);
   }
+});
+
+test('ensayo: una superposición con volumen incorrecto se rechaza sin recrear ni escribir', enEnsayo, () => {
+  const { id, files } = inspeccionarEnsayo();
+  const antes = dockerInspect(['exec', id, 'ls', '-a', '/app/data']);
+  const override = join(temp, 'volumen-incorrecto.yaml');
+  writeFileSync(override, 'services:\n  app:\n    volumes:\n      - otro:/app/data\nvolumes:\n  otro:\n    name: realstate-sv-3d-ensayo_otro\n');
+  assert.throws(() => inspeccionarEnsayo([...files, override]), /El volumen resuelto debe coincidir/);
+  assert.equal(dockerInspect(['ps', '--no-trunc', '-q', '--filter',
+    'label=com.docker.compose.project=' + project, '--filter', 'label=com.docker.compose.service=app']), id);
+  assert.equal(dockerInspect(['exec', id, 'ls', '-a', '/app/data']), antes);
+  assert.equal(dockerInspect(['volume', 'ls', '-q', '--filter', 'name=realstate-sv-3d-ensayo_otro']), '');
 });
