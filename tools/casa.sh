@@ -62,7 +62,7 @@ case "$action" in
     done
     node tools/opencode.mjs estado
     ;;
-  abrir) exec opencode --standalone "$project_dir" ;;
+  abrir) exec "${OPENCODE_BIN:-opencode}" --standalone "$project_dir" ;;
   pruebas) exec node --test 'tests/*.test.mjs' ;;
   estado|modelos|ficha|preparar|ejecutar|revisar) exec node tools/opencode.mjs "$action" "$@" ;;
   *) printf 'Usa instalar, diagnostico, abrir, pruebas, estado, modelos, ficha, preparar, ejecutar o revisar.\n' >&2; exit 1 ;;
