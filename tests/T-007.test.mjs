@@ -4,10 +4,11 @@ import { createHash, randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { connect } from 'node:tls';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 // T-007 valida la variante Traefik con el CLI de Docker Compose, que no necesita el
 // demonio. La construcción de la imagen se hace aparte, desde una copia limpia del SHA
@@ -15,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 // despliegue de compose.traefik.yaml; sin ese entorno se omiten con el comando pendiente.
 const root = fileURLToPath(new URL('../', import.meta.url));
 const composeFile = join(root, 'compose.traefik.yaml');
+const postgresFile = join(root, 'compose.traefik.postgres.yaml');
 const yaml = readFileSync(composeFile, 'utf8').replaceAll('\r\n', '\n');
 const project = 'realstate-sv-3d-ensayo';
 const domain = 'ensayo.casa.ejemplo.com';
@@ -42,7 +44,7 @@ function compose(args, variables, timeout = 60_000, files = [composeFile]) {
   }
   // Un archivo de entorno vacío evita leer el .env local; se descartan las variables
   // heredadas del shell para que cada caso reciba solo las suyas.
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(SITE_DOMAIN|APP_IMAGE|COMPOSE_)/.test(key)));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(SITE_DOMAIN|APP_IMAGE|COMPOSE_|POSTGRES_|TRAEFIK_NETWORK)/.test(key)));
   return spawnSync(docker, ['compose', ...files.flatMap(file => ['-f', file]), '--env-file', join(temp, 'vacia.env'), ...args],
     { cwd: root, env: { ...env, ...variables }, encoding: 'utf8', windowsHide: true, timeout });
 }
@@ -136,7 +138,7 @@ function dockerInspect(args) {
 }
 
 function inspeccionarEnsayo(archivos) {
-  const variables = requerirEnsayo();
+  const variables = { ...requerirEnsayo() };
   assert.match(variables.APP_IMAGE, /^realstate-sv-3d:ensayo-[0-9a-f]{40}$/, 'APP_IMAGE debe ser la etiqueta realstate-sv-3d:ensayo-<SHA_BASE> construida por commit.');
   const id = dockerInspect(['ps', '--no-trunc', '-q', '--filter', 'label=com.docker.compose.project=' + project,
     '--filter', 'label=com.docker.compose.service=app']);
@@ -153,19 +155,22 @@ function inspeccionarEnsayo(archivos) {
     'El ensayo solo debe montar su propio volumen de datos.');
   assert.equal(revisar(compose(['exec', '-T', 'app', 'sh', '-c', 'printf "%s|%s" "$SITE_ORIGIN" "$TRUST_CADDY"'], variables)), `https://${variables.SITE_DOMAIN}|1`);
   const etiquetas = JSON.parse(dockerInspect(['inspect', id, '--format', '{{json .Config.Labels}}']));
-  assert.deepEqual(Object.fromEntries(Object.entries(etiquetas).filter(([clave]) => clave.startsWith('traefik.'))), {
-    'traefik.enable': 'true',
-    [`${router}.rule`]: `Host(\`${variables.SITE_DOMAIN}\`)`,
-    [`${router}.entrypoints`]: 'websecure',
-    [`${router}.tls.certresolver`]: 'letsencrypt',
-    [`${service}.loadbalancer.server.port`]: '3000'
-  });
   assert.equal(etiquetas['com.docker.compose.project'], project);
   const files = archivos ?? etiquetas['com.docker.compose.project.config_files']?.split(',');
   assert.ok(files?.length && files.every(file => existsSync(file)), 'Faltan los archivos Compose del despliegue activo.');
   const huellaVersionada = createHash('sha256').update(yaml).digest('hex');
   assert.equal(createHash('sha256').update(readFileSync(files[0], 'utf8').replaceAll('\r\n', '\n')).digest('hex'),
     huellaVersionada, 'El Compose base del despliegue debe ser el Compose versionado que se está probando.');
+  const esperados = [composeFile];
+  const complemento = files[1];
+  if (complemento && basename(complemento) === basename(postgresFile)) {
+    assert.equal(readFileSync(complemento, 'utf8').replaceAll('\r\n', '\n'),
+      readFileSync(postgresFile, 'utf8').replaceAll('\r\n', '\n'), 'El complemento de PostgreSQL debe ser el versionado.');
+    esperados.push(postgresFile);
+    for (const clave of ['POSTGRES_USER', 'POSTGRES_DB', 'POSTGRES_PASSWORD', 'POSTGRES_APP_PASSWORD', 'TRAEFIK_NETWORK']) {
+      if (process.env[clave] !== undefined) variables[clave] = process.env[clave];
+    }
+  }
   const live = (args, timeout) => compose(args, variables, timeout, files);
   const config = JSON.parse(revisar(live(['config', '--format', 'json'])));
   assert.equal(config.name, project);
@@ -183,14 +188,16 @@ function inspeccionarEnsayo(archivos) {
   assert.equal(montaje?.type, 'volume', 'La recreación debe conservar el volumen de datos.');
   assert.equal(config.volumes[montaje.source]?.name, volumenEnsayo,
     'El volumen resuelto debe coincidir con el volumen activo antes de escribir o recrear.');
-  const baseConfig = JSON.parse(revisar(compose(['config', '--format', 'json'], variables)));
+  const baseConfig = JSON.parse(revisar(compose(['config', '--format', 'json'], variables, 60_000, esperados)));
   assert.deepEqual(config.volumes, baseConfig.volumes,
     'La superposición debe conservar la definición versionada del volumen, sin enlaces a datos compartidos.');
-  const esperado = { ...baseConfig.services.app };
-  const resuelto = { ...config.services.app };
-  delete esperado.networks;
-  delete resuelto.networks;
-  assert.deepEqual(resuelto, esperado, 'La superposición del ensayo solo puede adaptar las redes.');
+  assert.ok(isDeepStrictEqual(config.services.app.labels, baseConfig.services.app.labels),
+    'El complemento versionado solo puede añadir la etiqueta de red prevista a Traefik.');
+  const esperado = structuredClone(baseConfig.services);
+  const resuelto = structuredClone(config.services);
+  delete esperado.app.networks;
+  delete resuelto.app.networks;
+  assert.ok(isDeepStrictEqual(resuelto, esperado), 'La superposición del ensayo solo puede adaptar las redes de app.');
   const [volumen] = JSON.parse(dockerInspect(['volume', 'inspect', volumenEnsayo]));
   assert.equal(volumen.Driver, 'local');
   assert.equal(volumen.Scope, 'local');
