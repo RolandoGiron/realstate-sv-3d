@@ -191,6 +191,23 @@ function inspeccionarEnsayo(archivos) {
   const baseConfig = JSON.parse(revisar(compose(['config', '--format', 'json'], variables, 60_000, esperados)));
   assert.deepEqual(config.volumes, baseConfig.volumes,
     'La superposición debe conservar la definición versionada del volumen, sin enlaces a datos compartidos.');
+  if (esperados.includes(postgresFile)) {
+    const privada = config.networks.privada;
+    assert.deepEqual(privada, baseConfig.networks.privada, 'La red privada de PostgreSQL debe conservar su configuración interna.');
+    const [redActiva] = JSON.parse(dockerInspect(['network', 'inspect', privada.name]));
+    assert.equal(redActiva.Internal, true, 'La red privada de PostgreSQL debe ser interna en Docker.');
+    assert.equal(redActiva.Labels?.['com.docker.compose.project'], project);
+    assert.equal(redActiva.Labels?.['com.docker.compose.network'], 'privada');
+    const destinoTraefik = config.services.app.labels['traefik.docker.network'];
+    assert.notEqual(destinoTraefik, privada.name, 'Traefik debe usar una red distinta de la privada.');
+    assert.ok(Object.keys(config.services.app.networks).some(key => config.networks[key].name === destinoTraefik));
+
+    const postgres = revisar(live(['ps', '-q', 'postgres']));
+    const [redesPostgres, puertosPostgres] = dockerInspect(['inspect', postgres, '--format',
+      '{{json .NetworkSettings.Networks}}\n{{json .HostConfig.PortBindings}}']).split('\n').map(linea => JSON.parse(linea));
+    assert.deepEqual(Object.keys(redesPostgres), [privada.name]);
+    assert.deepEqual(puertosPostgres ?? {}, {});
+  }
   assert.ok(isDeepStrictEqual(config.services.app.labels, baseConfig.services.app.labels),
     'El complemento versionado solo puede añadir la etiqueta de red prevista a Traefik.');
   const esperado = structuredClone(baseConfig.services);
@@ -355,12 +372,18 @@ test('ensayo: una redirección al backend correcto se rechaza como destino', enE
   assert.equal(solicitudes, 1);
 });
 
-test('ensayo: enlazar el volumen a datos compartidos se rechaza antes de mutar', enEnsayo, async t => {
+test('ensayo: un volumen compartido o una red PostgreSQL abierta se rechazan antes de mutar', enEnsayo, async t => {
   const { id, files } = inspeccionarEnsayo();
   const antes = dockerInspect(['exec', id, 'ls', '-a', '/app/data']);
   const override = join(temp, 'montaje-compartido.yaml');
   writeFileSync(override, 'volumes:\n  casa_data:\n    driver_opts:\n      type: none\n      o: bind\n      device: /tmp/t007-datos-ajenos\n');
   await assert.rejects(() => verificarPersistencia(t, [...files, override]), /sin enlaces a datos compartidos/);
+  if (files.some(file => basename(file) === basename(postgresFile))) {
+    const redAbierta = join(temp, 'postgres-red-abierta.yaml');
+    writeFileSync(redAbierta, 'networks:\n  privada:\n    internal: false\n');
+    await assert.rejects(() => verificarPersistencia(t, [...files, redAbierta]), /red privada de PostgreSQL debe conservar su configuración interna/);
+    t.diagnostic('Se rechazó internal: false aunque la red y el contenedor conservaran sus nombres.');
+  }
   assert.equal(dockerInspect(['ps', '--no-trunc', '-q', '--filter',
     'label=com.docker.compose.project=' + project, '--filter', 'label=com.docker.compose.service=app']), id);
   assert.equal(dockerInspect(['exec', id, 'ls', '-a', '/app/data']), antes);
