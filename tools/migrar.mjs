@@ -22,146 +22,25 @@ const historial = `CREATE TABLE IF NOT EXISTS migraciones (
 
 const patronMigracion = /^[0-9]{3}-[a-z0-9]+(?:-[a-z0-9]+)*\.sql$/;
 
-// Rechaza control transaccional propio dentro de un archivo de migración antes de enviarlo al
-// servidor. El ejecutor abre y cierra la transacción de cada archivo; un COMMIT, ROLLBACK,
-// BEGIN o SAVEPOINT intermedio podría confirmar cambios parciales fuera del historial.
-// Se ignoran comentarios (también anidados), cadenas, identificadores entrecomillados,
-// bloques de dólar y cuerpos SQL BEGIN ATOMIC válidos de CREATE FUNCTION o PROCEDURE.
-// Solo cuentan las palabras al inicio de una sentencia, para no confundir CASE ... END
-// con un COMMIT ni SELECT begin, atomic con la apertura de un cuerpo atómico.
-function validarControlTransaccional(sql, archivo) {
-  let i = 0;
-  const n = sql.length;
-  let sentencia = [];
-  let cuerpoAtomico = 0;
+// Ejecuta el SQL original dentro de un bloque DO de PL/pgSQL con EXECUTE. PostgreSQL analiza la
+// gramática SQL y rechaza por sí mismo el control transaccional dentro del EXECUTE (SQLSTATE
+// 0A000), de modo que el ejecutor mantiene la transacción externa y no depende de un analizador
+// léxico propio. Los delimitadores de dólar se buscan ausentes en el contenido original.
+function envolverMigracion(sql) {
+  let sufijo = 0;
+  let externo;
+  let interno;
+  do {
+    externo = `$casa_migracion_${sufijo}$`;
+    interno = `$casa_sql_${sufijo}$`;
+    sufijo++;
+  } while (sql.includes(externo) || sql.includes(interno));
+  return `DO ${externo}\nBEGIN\n  EXECUTE ${interno}${sql}${interno};\nEND\n${externo};\n`;
+}
 
-  const sinCerrar = cierre => { throw new Error(`La migración ${archivo} tiene ${cierre} sin cerrar.`); };
-  const consumirCadena = (comilla, escapes) => {
-    i++;
-    while (i < n) {
-      if (escapes && sql[i] === '\\') { i += 2; continue; }
-      if (sql[i] === comilla) {
-        if (sql[i + 1] === comilla) { i += 2; continue; }
-        i++;
-        return;
-      }
-      i++;
-    }
-    sinCerrar(escapes ? 'una cadena escapada' : 'una cadena');
-  };
-
-  const revisarSentencia = palabras => {
-    if (!palabras.length) return;
-    const [primero, segundo] = palabras;
-    if (cuerpoAtomico > 0) {
-      if (primero === 'BEGIN' && segundo === 'ATOMIC') { cuerpoAtomico++; return; }
-      if (primero === 'END') { cuerpoAtomico--; return; }
-      // Las sentencias internas del cuerpo siguen sujetas al control transaccional.
-    }
-    const esCabeceraRutina = primero === 'CREATE' && (() => {
-      let indice = 1;
-      if (palabras[1] === 'OR' && palabras[2] === 'REPLACE') indice = 3;
-      return palabras[indice] === 'FUNCTION' || palabras[indice] === 'PROCEDURE';
-    })();
-    if (cuerpoAtomico === 0 && esCabeceraRutina) {
-      const posicionAtomico = palabras.findIndex((palabra, indice) => palabra === 'BEGIN' && palabras[indice + 1] === 'ATOMIC');
-      if (posicionAtomico !== -1) {
-        // Cuerpo BEGIN ATOMIC de una función o procedimiento SQL estándar.
-        const resto = palabras.slice(posicionAtomico + 2);
-        const cierres = resto.filter(palabra => palabra === 'END').length;
-        const aperturas = resto.filter((palabra, indice) => palabra === 'BEGIN' && resto[indice + 1] === 'ATOMIC').length;
-        cuerpoAtomico = Math.max(0, 1 + aperturas - cierres);
-        return;
-      }
-    }
-    let control = null;
-    if (primero === 'BEGIN') control = 'BEGIN';
-    else if (primero === 'START' && segundo === 'TRANSACTION') control = 'START TRANSACTION';
-    else if (primero === 'COMMIT') control = 'COMMIT';
-    else if (primero === 'END') control = 'END';
-    else if (primero === 'ROLLBACK') control = 'ROLLBACK';
-    else if (primero === 'ABORT') control = 'ABORT';
-    else if (primero === 'SAVEPOINT') control = 'SAVEPOINT';
-    else if (primero === 'RELEASE') control = 'RELEASE';
-    else if (primero === 'PREPARE' && segundo === 'TRANSACTION') control = 'PREPARE TRANSACTION';
-    if (control) {
-      throw new Error(`La migración ${archivo} contiene ${control}, un control transaccional incompatible con una transacción por archivo.`);
-    }
-  };
-
-  while (i < n) {
-    const c = sql[i];
-    if (/\s/.test(c)) { i++; continue; }
-    if (c === '-' && sql[i + 1] === '-') {
-      // PostgreSQL termina el comentario de línea en LF o CR (también CRLF).
-      i += 2;
-      while (i < n && sql[i] !== '\n' && sql[i] !== '\r') i++;
-      if (sql[i] === '\r' && sql[i + 1] === '\n') i += 2;
-      else if (sql[i] === '\r' || sql[i] === '\n') i++;
-      continue;
-    }
-    if (c === '/' && sql[i + 1] === '*') {
-      i += 2;
-      let profundidad = 1;
-      while (profundidad > 0 && i < n) {
-        if (sql[i] === '/' && sql[i + 1] === '*') { profundidad++; i += 2; }
-        else if (sql[i] === '*' && sql[i + 1] === '/') { profundidad--; i += 2; }
-        else i++;
-      }
-      if (profundidad > 0) sinCerrar('un comentario de bloque');
-      continue;
-    }
-    if (c === "'") { consumirCadena("'", false); continue; }
-    if (c === '"') {
-      i++;
-      let cerrado = false;
-      while (i < n) {
-        if (sql[i] === '"') {
-          if (sql[i + 1] === '"') { i += 2; continue; }
-          i++;
-          cerrado = true;
-          break;
-        }
-        i++;
-      }
-      if (!cerrado) sinCerrar('un identificador entrecomillado');
-      continue;
-    }
-    if (c === '$') {
-      const resto = sql.slice(i);
-      const etiqueta = /^\$(?:[A-Za-z_\u0080-\uffff][A-Za-z0-9_\u0080-\uffff]*)?\$/.exec(resto);
-      if (etiqueta) {
-        const delimitador = etiqueta[0];
-        const cierre = sql.indexOf(delimitador, i + delimitador.length);
-        if (cierre === -1) sinCerrar('un bloque de dólar');
-        i = cierre + delimitador.length;
-        continue;
-      }
-      i++;
-      continue;
-    }
-    if (/[A-Za-z_\u0080-\uffff]/.test(c)) {
-      const inicio = i;
-      i++;
-      while (i < n && /[A-Za-z0-9_$\u0080-\uffff]/.test(sql[i])) i++;
-      const palabra = sql.slice(inicio, i);
-      if (sql[i] === "'" && (palabra === 'E' || palabra === 'e')) {
-        consumirCadena("'", true);
-        continue;
-      }
-      sentencia.push(palabra.toUpperCase());
-      continue;
-    }
-    if (c === ';') {
-      revisarSentencia(sentencia);
-      sentencia = [];
-      i++;
-      continue;
-    }
-    // Otros símbolos no afectan a la detección de sentencias; se omiten.
-    i++;
-  }
-  revisarSentencia(sentencia);
+// Oculta credenciales embebidas en direcciones si un mensaje de error las incluyera.
+function redactarCredenciales(texto) {
+  return String(texto).replace(/(postgres(?:ql)?:\/\/[^:@/\s]+):[^@/\s]+@/gi, '$1:***@');
 }
 
 export function leerMigraciones(directorio = directorioMigraciones) {
@@ -175,7 +54,6 @@ export function leerMigraciones(directorio = directorioMigraciones) {
     // Se normaliza el salto de línea para que la huella no dependa del sistema de quien hace checkout.
     const sql = readFileSync(join(directorio, archivo), 'utf8').replaceAll('\r\n', '\n');
     if (!sql.trim()) throw new Error(`La migración ${archivo} está vacía.`);
-    validarControlTransaccional(sql, archivo);
     return { version, nombre: archivo.slice(4, -4), archivo, sql,
       sha256: createHash('sha256').update(sql).digest('hex') };
   });
@@ -206,15 +84,15 @@ async function aplicar(client, migracion) {
   try {
     // El ajuste dura lo que la transacción: si el archivo la cerrara, dejaría de valer «1».
     await client.query("SET LOCAL casa.migrando = '1'");
-    await client.query(migracion.sql);
+    await client.query(envolverMigracion(migracion.sql));
     const { rows: [estado] } = await client.query("SELECT current_setting('casa.migrando', true) AS valor");
-    if (estado.valor !== '1') throw new Error('la migración abrió o cerró una transacción; el ejecutor ya envuelve cada archivo');
+    if (estado.valor !== '1') throw new Error('la migración alteró la transacción externa del ejecutor');
     await client.query('INSERT INTO migraciones (version, nombre, sha256, duracion_ms) VALUES ($1, $2, $3, $4)',
       [migracion.version, migracion.nombre, migracion.sha256, Date.now() - inicio]);
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
-    throw new Error(`La migración ${migracion.archivo} falló y no se aplicó: ${error.message}`, { cause: error });
+    throw new Error(`La migración ${migracion.archivo} falló y no se aplicó: ${redactarCredenciales(error.message)}`, { cause: error });
   }
 }
 

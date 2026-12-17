@@ -562,7 +562,7 @@ test('un error intermedio revierte la migración, conserva los datos y detecta c
   }
 });
 
-test('R1/R1b: el control transaccional se rechaza antes de enviar el SQL con LF, CR o CRLF y no modifica tablas, datos ni historial', { skip: sinBase ? pendienteBase : false }, async () => {
+test('R1/R1b/R1c: PostgreSQL rechaza control transaccional en DO/EXECUTE, conserva esquema, datos e historial y acepta SQL válido', { skip: sinBase ? pendienteBase : false }, async () => {
   const directorio = mkdtempSync(join(process.env.TEST_TMP || tmpdir(), 't008-r1-'));
   try {
     await conEsquema(async ({ nombre, admin, db }) => {
@@ -580,63 +580,78 @@ test('R1/R1b: el control transaccional se rechaza antes de enviar el SQL con LF,
       const datosAntes = await fotoDatos(q);
       const historiaAntes = await historial(q);
 
+      async function rechazarSeguro(descripcion, contenido, tablasParciales = []) {
+        const archivo = nombreMigracion(version, descripcion);
+        writeFileSync(join(directorio, archivo), contenido);
+        await assert.rejects(() => migrar(db, { directorio }), error => {
+          assert.match(error.message, new RegExp(`${archivo} falló y no se aplicó`));
+          // La decisión transaccional la toma PostgreSQL dentro de DO/EXECUTE, no un validador JS.
+          assert.equal(error.cause?.code, '0A000', `El rechazo de ${descripcion} debe venir de PostgreSQL`);
+          return true;
+        });
+        for (const tabla of tablasParciales) {
+          const { rows: [parcial] } = await db.query('SELECT to_regclass($1) AS existente', [tabla]);
+          assert.equal(parcial.existente, null, `No debe quedar la tabla parcial ${tabla} (${descripcion})`);
+        }
+        const { rows: [ficticia] } = await db.query(
+          'SELECT count(*)::int AS n FROM cuentas WHERE correo = $1', ['parcial@ejemplo.test']);
+        assert.equal(ficticia.n, 0, `No debe quedar la cuenta ficticia (${descripcion})`);
+        assert.deepEqual(await fotoEsquema(admin, nombre), esquemaAntes, `Esquema intacto (${descripcion})`);
+        assert.deepEqual(await fotoDatos(q), datosAntes, `Datos intactos (${descripcion})`);
+        assert.deepEqual(await historial(q), historiaAntes, `Historial intacto (${descripcion})`);
+        unlinkSync(join(directorio, archivo));
+      }
+
+      // Matriz de control transaccional directo: COMMIT, END y ROLLBACK.
+      for (const [etiqueta, sentencia] of [['commit', 'COMMIT;'], ['end', 'END;'], ['rollback', 'ROLLBACK;']]) {
+        await rechazarSeguro(`${etiqueta}-directo`, [
+          'CREATE TABLE cambio_parcial_t008 (id integer PRIMARY KEY);',
+          "INSERT INTO cuentas (correo) VALUES ('parcial@ejemplo.test');",
+          sentencia,
+          'SELECT * FROM tabla_faltante_t008;',
+          ''
+        ].join('\n'), ['cambio_parcial_t008']);
+      }
+
+      // Comentarios terminados en LF, CR o CRLF no ocultan un COMMIT al motor.
       for (const [etiqueta, terminador] of [['LF', '\n'], ['CR', '\r'], ['CRLF', '\r\n']]) {
-        const maliciosa = nombreMigracion(version, `commit-oculto-${etiqueta.toLowerCase()}`);
-        writeFileSync(join(directorio, maliciosa), [
+        await rechazarSeguro(`commit-oculto-${etiqueta.toLowerCase()}`, [
           'CREATE TABLE cambio_parcial_t008 (id integer PRIMARY KEY);',
           "INSERT INTO cuentas (correo) VALUES ('parcial@ejemplo.test');",
           `-- nota con ${etiqueta}${terminador}COMMIT;`,
           'SELECT * FROM tabla_faltante_t008;',
           ''
-        ].join('\n'));
-
-        await assert.rejects(() => migrar(db, { directorio }), error => {
-          assert.match(error.message, new RegExp(`${maliciosa} contiene COMMIT`));
-          return true;
-        });
-        const { rows: [parcial] } = await db.query("SELECT to_regclass('cambio_parcial_t008') AS existente");
-        assert.equal(parcial.existente, null, `El COMMIT oculto con ${etiqueta} no debe crear la tabla parcial`);
-        const { rows: [ficticia] } = await db.query(
-          'SELECT count(*)::int AS n FROM cuentas WHERE correo = $1', ['parcial@ejemplo.test']);
-        assert.equal(ficticia.n, 0);
-        assert.deepEqual(await fotoEsquema(admin, nombre), esquemaAntes);
-        assert.deepEqual(await fotoDatos(q), datosAntes);
-        assert.deepEqual(await historial(q), historiaAntes);
-        unlinkSync(join(directorio, maliciosa));
+        ].join('\n'), ['cambio_parcial_t008']);
       }
 
       // Un SELECT con palabras begin y atomic no abre un cuerpo BEGIN ATOMIC falso ni oculta un COMMIT.
-      const falsoAtomico = nombreMigracion(version, 'begin-atomic-falso');
-      writeFileSync(join(directorio, falsoAtomico), [
+      await rechazarSeguro('begin-atomic-falso', [
         'CREATE TABLE cambio_parcial_atomic_t008 (id integer PRIMARY KEY);',
         "INSERT INTO cuentas (correo) VALUES ('parcial@ejemplo.test');",
         'SELECT begin, atomic FROM (VALUES (1, 2)) AS palabras(begin, atomic);',
         'COMMIT;',
         'SELECT * FROM tabla_faltante_t008;',
         ''
-      ].join('\n'));
-      await assert.rejects(() => migrar(db, { directorio }), error => {
-        assert.match(error.message, new RegExp(`${falsoAtomico} contiene COMMIT`));
-        return true;
-      });
-      const { rows: [parcialAtomico] } = await db.query(
-        "SELECT to_regclass('cambio_parcial_atomic_t008') AS existente");
-      assert.equal(parcialAtomico.existente, null, 'El COMMIT tras SELECT begin, atomic no debe crear la tabla parcial');
-      const { rows: [ficticiaAtomica] } = await db.query(
-        'SELECT count(*)::int AS n FROM cuentas WHERE correo = $1', ['parcial@ejemplo.test']);
-      assert.equal(ficticiaAtomica.n, 0);
-      assert.deepEqual(await fotoEsquema(admin, nombre), esquemaAntes);
-      assert.deepEqual(await fotoDatos(q), datosAntes);
-      assert.deepEqual(await historial(q), historiaAntes);
-      unlinkSync(join(directorio, falsoAtomico));
+      ].join('\n'), ['cambio_parcial_atomic_t008']);
+
+      // R1c: función BEGIN ATOMIC válida con SELECT begin + atomic seguida de un END transaccional.
+      await rechazarSeguro('atomic-bad', [
+        'CREATE FUNCTION atomic_bad() RETURNS integer LANGUAGE SQL BEGIN ATOMIC',
+        '  SELECT begin + atomic FROM (VALUES(1,2)) AS t(begin,atomic);',
+        'END;',
+        'CREATE TABLE parcial_atomic (id integer);',
+        'END;',
+        'SELECT * FROM tabla_faltante;',
+        ''
+      ].join('\n'), ['parcial_atomic']);
 
       // Comentarios (incluido uno terminado en CR), cadenas, bloques de dólar y CASE ... END no son control transaccional.
       const valida = nombreMigracion(version, 'valida');
       writeFileSync(join(directorio, valida), [
-        '-- COMMIT; ROLLBACK;',
+        '-- COMMIT; ROLLBACK; END;',
         '/* START TRANSACTION; /* BEGIN; anidado */ SAVEPOINT x; */',
         'CREATE TABLE t008_valida (id integer PRIMARY KEY, texto text NOT NULL);',
-        "-- COMMIT; nota terminada en CR\rINSERT INTO t008_valida (id, texto) VALUES (1, 'COMMIT; ROLLBACK; BEGIN;');",
+        "-- COMMIT; nota terminada en CR\rINSERT INTO t008_valida (id, texto) VALUES (1, 'COMMIT; ROLLBACK; BEGIN; END;');",
         'SELECT begin, atomic FROM (VALUES (1, 2)) AS palabras(begin, atomic);',
         'CREATE FUNCTION t008_suma_valida(a integer, b integer) RETURNS integer LANGUAGE SQL BEGIN ATOMIC SELECT a + b; END;',
         'DO $$',
@@ -645,13 +660,21 @@ test('R1/R1b: el control transaccional se rechaza antes de enviar el SQL con LF,
         'END',
         '$$;',
         "SELECT CASE WHEN 1 = 1 THEN 'ok' ELSE 'END' END AS resultado;",
+        '-- R1c: CASE ... END dentro de BEGIN ATOMIC debe aceptarse.',
+        'CREATE FUNCTION atomic_case() RETURNS integer LANGUAGE SQL BEGIN ATOMIC',
+        '  SELECT CASE WHEN true THEN 1 ELSE 2 END;',
+        'END;',
         ''
       ].join('\n'));
       const aplicada = await migrar(db, { directorio });
       assert.deepEqual(aplicada.aplicadas, [version]);
       assert.deepEqual(aplicada.previas, [1, 2]);
       const { rows: filasValidas } = await db.query('SELECT id, texto FROM t008_valida ORDER BY id');
-      assert.deepEqual(filasValidas, [{ id: 1, texto: 'COMMIT; ROLLBACK; BEGIN;' }, { id: 2, texto: 'bloque' }]);
+      assert.deepEqual(filasValidas, [{ id: 1, texto: 'COMMIT; ROLLBACK; BEGIN; END;' }, { id: 2, texto: 'bloque' }]);
+      const { rows: [resultadoCase] } = await db.query('SELECT atomic_case() AS valor');
+      assert.equal(resultadoCase.valor, 1);
+      const { rows: [suma] } = await db.query('SELECT t008_suma_valida(2, 3) AS valor');
+      assert.equal(suma.valor, 5);
       assert.deepEqual(await fotoDatos(q), datosAntes);
       assert.deepEqual((await historial(q)).map(fila => fila.version), [1, 2, version]);
     });
