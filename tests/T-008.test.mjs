@@ -18,6 +18,12 @@ const sinBase = !urlBase;
 const pendienteBase = 'Falta TEST_DATABASE_URL con un PostgreSQL de ensayo. Pendiente: preparar la base y ejecutar node --test tests/T-008.test.mjs.';
 const tablas = ['cuentas', 'responsables', 'casas', 'consultas', 'citas'];
 const huella = texto => createHash('sha256').update(texto).digest('hex');
+const mensajeConexion = 'La dirección de conexión de la aplicación no coincide con la definida en Compose.';
+// Compara dentro del contenedor sin devolver nunca la dirección: solo un booleano JSON.
+const scriptConexion = `let datos = '';
+for await (const parte of process.stdin) datos += parte;
+const esperada = JSON.parse(datos);
+process.stdout.write(JSON.stringify({ coincide: process.env.DATABASE_URL === esperada }));`;
 
 const docker = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8', windowsHide: true }).status === 0 ? 'docker' : null;
 const pendienteDocker = 'Docker Compose no está disponible. Pendiente: validar compose.yaml con docker compose config.';
@@ -338,9 +344,15 @@ test('R3 ensayo: aplicación conectada, PostgreSQL sin puertos en red privada, v
   assert.deepEqual(redesApp.sort(), [nombreRed('default'), nombreRed('privada')].sort());
   assert.equal(JSON.parse(dockerSalida(['network', 'inspect', nombreRed('privada')]))[0].Internal, true);
 
-  const entornoApp = JSON.parse(dockerSalida(['inspect', idApp, '--format', '{{json .Config.Env}}']));
-  const urlApp = entornoApp.find(fila => fila.startsWith('DATABASE_URL='))?.slice('DATABASE_URL='.length);
-  assert.equal(urlApp, config.services.app.environment.DATABASE_URL);
+  const comparacionConexion = spawnSync(docker,
+    ['exec', '-i', idApp, 'node', '--input-type=module', '-e', scriptConexion], {
+      input: JSON.stringify(config.services.app.environment.DATABASE_URL),
+      encoding: 'utf8', windowsHide: true, timeout: 60_000
+    });
+  assert.ifError(comparacionConexion.error);
+  assert.equal(comparacionConexion.status, 0);
+  const coincideConexion = JSON.parse(comparacionConexion.stdout.trim()).coincide === true;
+  assert.equal(coincideConexion, true, mensajeConexion);
   const montajes = dockerSalida(['inspect', idPostgres, '--format',
     '{{range .Mounts}}{{.Type}} {{.Name}} {{.Destination}}\n{{end}}']).split('\n').filter(Boolean);
   assert.ok(montajes.includes(`volume ${nombreVolumen} /var/lib/postgresql`));
@@ -550,7 +562,7 @@ test('un error intermedio revierte la migración, conserva los datos y detecta c
   }
 });
 
-test('R1: el control transaccional se rechaza antes de enviar el SQL y no modifica tablas, datos ni historial', { skip: sinBase ? pendienteBase : false }, async () => {
+test('R1/R1b: el control transaccional se rechaza antes de enviar el SQL con LF, CR o CRLF y no modifica tablas, datos ni historial', { skip: sinBase ? pendienteBase : false }, async () => {
   const directorio = mkdtempSync(join(process.env.TEST_TMP || tmpdir(), 't008-r1-'));
   try {
     await conEsquema(async ({ nombre, admin, db }) => {
@@ -564,40 +576,42 @@ test('R1: el control transaccional se rechaza antes de enviar el SQL y no modifi
 
       copiarMigraciones(directorio);
       const version = siguienteVersion();
-      const maliciosa = nombreMigracion(version, 'commit-oculto');
-      writeFileSync(join(directorio, maliciosa), [
-        'CREATE TABLE cambio_parcial_t008 (id integer PRIMARY KEY);',
-        "INSERT INTO cuentas (correo) VALUES ('parcial@ejemplo.test');",
-        'COMMIT;',
-        'SELECT * FROM tabla_faltante_t008;',
-        ''
-      ].join('\n'));
-
       const esquemaAntes = await fotoEsquema(admin, nombre);
       const datosAntes = await fotoDatos(q);
       const historiaAntes = await historial(q);
 
-      await assert.rejects(() => migrar(db, { directorio }), error => {
-        assert.match(error.message, new RegExp(`${maliciosa} contiene COMMIT`));
-        return true;
-      });
-      const { rows: [parcial] } = await db.query("SELECT to_regclass('cambio_parcial_t008') AS existente");
-      assert.equal(parcial.existente, null, 'El COMMIT oculto no debe crear la tabla parcial');
-      const { rows: [ficticia] } = await db.query(
-        'SELECT count(*)::int AS n FROM cuentas WHERE correo = $1', ['parcial@ejemplo.test']);
-      assert.equal(ficticia.n, 0);
-      assert.deepEqual(await fotoEsquema(admin, nombre), esquemaAntes);
-      assert.deepEqual(await fotoDatos(q), datosAntes);
-      assert.deepEqual(await historial(q), historiaAntes);
+      for (const [etiqueta, terminador] of [['LF', '\n'], ['CR', '\r'], ['CRLF', '\r\n']]) {
+        const maliciosa = nombreMigracion(version, `commit-oculto-${etiqueta.toLowerCase()}`);
+        writeFileSync(join(directorio, maliciosa), [
+          'CREATE TABLE cambio_parcial_t008 (id integer PRIMARY KEY);',
+          "INSERT INTO cuentas (correo) VALUES ('parcial@ejemplo.test');",
+          `-- nota con ${etiqueta}${terminador}COMMIT;`,
+          'SELECT * FROM tabla_faltante_t008;',
+          ''
+        ].join('\n'));
 
-      // Comentarios, cadenas, bloques de dólar y CASE ... END no son control transaccional.
-      unlinkSync(join(directorio, maliciosa));
+        await assert.rejects(() => migrar(db, { directorio }), error => {
+          assert.match(error.message, new RegExp(`${maliciosa} contiene COMMIT`));
+          return true;
+        });
+        const { rows: [parcial] } = await db.query("SELECT to_regclass('cambio_parcial_t008') AS existente");
+        assert.equal(parcial.existente, null, `El COMMIT oculto con ${etiqueta} no debe crear la tabla parcial`);
+        const { rows: [ficticia] } = await db.query(
+          'SELECT count(*)::int AS n FROM cuentas WHERE correo = $1', ['parcial@ejemplo.test']);
+        assert.equal(ficticia.n, 0);
+        assert.deepEqual(await fotoEsquema(admin, nombre), esquemaAntes);
+        assert.deepEqual(await fotoDatos(q), datosAntes);
+        assert.deepEqual(await historial(q), historiaAntes);
+        unlinkSync(join(directorio, maliciosa));
+      }
+
+      // Comentarios (incluido uno terminado en CR), cadenas, bloques de dólar y CASE ... END no son control transaccional.
       const valida = nombreMigracion(version, 'valida');
       writeFileSync(join(directorio, valida), [
         '-- COMMIT; ROLLBACK;',
         '/* START TRANSACTION; /* BEGIN; anidado */ SAVEPOINT x; */',
         'CREATE TABLE t008_valida (id integer PRIMARY KEY, texto text NOT NULL);',
-        "INSERT INTO t008_valida (id, texto) VALUES (1, 'COMMIT; ROLLBACK; BEGIN;');",
+        "-- COMMIT; nota terminada en CR\rINSERT INTO t008_valida (id, texto) VALUES (1, 'COMMIT; ROLLBACK; BEGIN;');",
         'DO $$',
         'BEGIN',
         "  INSERT INTO t008_valida (id, texto) VALUES (2, 'bloque');",
@@ -871,4 +885,33 @@ test('databaseUrl exige una dirección PostgreSQL válida', () => {
     'postgresql://persona:clave@localhost:5432/base');
   assert.equal(databaseUrl({ DATABASE_URL: 'postgres://persona:clave@localhost:5432/base' }),
     'postgres://persona:clave@localhost:5432/base');
+});
+
+test('R4: la comparación de DATABASE_URL dentro del contenedor no expone contraseñas ni URL completas', () => {
+  const claveEsperada = 'ClaveFicticiaSoloPruebaA1';
+  const claveReal = 'ClaveFicticiaSoloPruebaB2';
+  const urlEsperada = `postgresql://casa:${claveEsperada}@postgres:5432/casa_abierta`;
+  const urlReal = `postgresql://casa:${claveReal}@postgres:5432/casa_abierta`;
+  const ejecucion = spawnSync(process.execPath, ['--input-type=module', '-e', scriptConexion], {
+    input: JSON.stringify(urlEsperada),
+    env: { ...process.env, DATABASE_URL: urlReal },
+    encoding: 'utf8', windowsHide: true, timeout: 30_000
+  });
+  assert.equal(ejecucion.error, undefined);
+  assert.equal(ejecucion.status, 0);
+  assert.equal(ejecucion.stderr, '');
+  assert.deepEqual(JSON.parse(ejecucion.stdout), { coincide: false });
+
+  let fallo;
+  try {
+    assert.equal(JSON.parse(ejecucion.stdout).coincide, true, mensajeConexion);
+  } catch (error) {
+    fallo = error;
+  }
+  assert.ok(fallo instanceof Error, 'La comparación debe fallar con direcciones distintas.');
+  assert.match(fallo.message, /no coincide/);
+  const visible = [ejecucion.stdout, ejecucion.stderr, fallo.message, fallo.stack].join('\n');
+  for (const oculto of [claveEsperada, claveReal, urlEsperada, urlReal]) {
+    assert.equal(visible.includes(oculto), false, 'Los logs y la aserción deben omitir credenciales y URL completas.');
+  }
 });

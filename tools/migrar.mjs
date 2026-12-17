@@ -85,8 +85,11 @@ function validarControlTransaccional(sql, archivo) {
     const c = sql[i];
     if (/\s/.test(c)) { i++; continue; }
     if (c === '-' && sql[i + 1] === '-') {
-      const fin = sql.indexOf('\n', i + 2);
-      i = fin === -1 ? n : fin + 1;
+      // PostgreSQL termina el comentario de línea en LF o CR (también CRLF).
+      i += 2;
+      while (i < n && sql[i] !== '\n' && sql[i] !== '\r') i++;
+      if (sql[i] === '\r' && sql[i + 1] === '\n') i += 2;
+      else if (sql[i] === '\r' || sql[i] === '\n') i++;
       continue;
     }
     if (c === '/' && sql[i + 1] === '*') {
