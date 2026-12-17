@@ -268,7 +268,7 @@ test('R3: Compose valida la variante Traefik con PostgreSQL privado, volumen y D
     writeFileSync(join(temporalCompose, 'vacia.env'), '');
   }
   const env = Object.fromEntries(Object.entries(process.env)
-    .filter(([clave]) => !/^(SITE_DOMAIN|APP_IMAGE|POSTGRES_|CASA_CONFIG|COMPOSE_|DATABASE_URL)/.test(clave)));
+    .filter(([clave]) => !/^(SITE_DOMAIN|APP_IMAGE|POSTGRES_|CASA_CONFIG|COMPOSE_|DATABASE_URL|TRAEFIK_NETWORK)/.test(clave)));
   const ejecutar = (variables, args) => spawnSync(docker,
     ['compose', '-f', join(root, 'compose.traefik.yaml'), '-f', join(root, 'compose.traefik.postgres.yaml'),
       '--env-file', join(temporalCompose, 'vacia.env'), ...args],
@@ -296,6 +296,7 @@ test('R3: Compose valida la variante Traefik con PostgreSQL privado, volumen y D
   assert.equal(config.services.app.environment.TRUST_CADDY, '1');
   comprobarRolesCompose(config.services);
   assert.equal(config.services.migrar.labels['traefik.enable'], 'false');
+  assert.equal(config.services.app.labels['traefik.docker.network'], config.networks.default.name);
   assert.equal(config.services.app.environment.APP_IMAGE, undefined);
   assert.match(config.services.app.labels['traefik.http.routers.realstate-sv-3d-ensayo.rule'],
     /Host\(`ensayo\.casa\.ejemplo\.test`\)/);
@@ -310,7 +311,7 @@ test('R3: Compose valida la variante Traefik con PostgreSQL privado, volumen y D
 const pendienteEnsayo = 'Pendiente: despliega compose.traefik.yaml y compose.traefik.postgres.yaml en ensayo y repite con T008_ENSAYO=1, SITE_DOMAIN, APP_IMAGE, POSTGRES_PASSWORD y POSTGRES_APP_PASSWORD.';
 const ensayo = { skip: process.env.T008_ENSAYO !== '1' ? pendienteEnsayo : (docker ? false : pendienteDocker) };
 
-test('R3 ensayo: aplicación conectada, PostgreSQL sin puertos en red privada, volumen persistente y migración desde la imagen', ensayo, t => {
+test('R3 ensayo: HTTPS llega al contenedor recreado y la base privada conserva sus datos', ensayo, async t => {
   const variables = {
     SITE_DOMAIN: process.env.SITE_DOMAIN ?? '',
     APP_IMAGE: process.env.APP_IMAGE ?? '',
@@ -343,6 +344,41 @@ test('R3 ensayo: aplicación conectada, PostgreSQL sin puertos en red privada, v
   const idPostgres = idServicio('postgres');
   assert.match(idApp, /^[0-9a-f]{64}$/);
   assert.match(idPostgres, /^[0-9a-f]{64}$/);
+
+  const redTraefik = config.services.app.labels['traefik.docker.network'];
+  assert.equal(redTraefik, nombreRed('default'));
+  const comprobarTraefik = async id => {
+    assert.equal(dockerSalida(['inspect', id, '--format', '{{.Config.Image}}']), variables.APP_IMAGE);
+    assert.equal(dockerSalida(['inspect', id, '--format', '{{index .Config.Labels "traefik.docker.network"}}']), redTraefik);
+    const origen = `https://${variables.SITE_DOMAIN}`;
+    const consultar = ruta => fetch(origen + ruta, { redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(10_000) });
+    for (let intento = 1; ; intento++) {
+      try {
+        const salud = await consultar('/salud');
+        assert.equal(salud.status, 200);
+        assert.deepEqual(await salud.json(), { estado: 'ok' });
+        break;
+      } catch (error) {
+        if (intento === 8) throw error;
+        await new Promise(resolve => setTimeout(resolve, 500));
+      }
+    }
+    // Igual que en T-007, una marca en la portada distingue al candidato de otro backend sano.
+    const marca = randomBytes(16).toString('hex');
+    const foto = '/app/media/muestra/portada.jpg';
+    const preparar = "const fs=require('node:fs'); const [foto,marca]=process.argv.slice(1); const tamano=fs.statSync(foto).size; fs.appendFileSync(foto,marca); console.log(tamano);";
+    const restaurar = "require('node:fs').truncateSync(process.argv[1],Number(process.argv[2]));";
+    const tamano = dockerSalida(['exec', id, 'node', '-e', preparar, foto, marca]);
+    try {
+      const portada = await consultar(`/media/muestra/portada.jpg?t008=${marca}`);
+      assert.equal(portada.status, 200);
+      const bytes = Buffer.from(await portada.arrayBuffer());
+      assert.equal(bytes.subarray(-marca.length).toString(), marca, 'HTTPS debe llegar al contenedor inspeccionado.');
+    } finally {
+      dockerSalida(['exec', id, 'node', '-e', restaurar, foto, tamano]);
+    }
+  };
+  await comprobarTraefik(idApp);
 
   assert.equal(dockerSalida(['inspect', idApp, '--format', '{{.State.Health.Status}}']), 'healthy');
   assert.equal(dockerSalida(['inspect', idPostgres, '--format', '{{.State.Health.Status}}']), 'healthy');
@@ -450,6 +486,12 @@ await db.close();`]);
   }));
   assert.equal(filaPersistida.n, 1, 'La cuenta ficticia debe persistir tras recrear PostgreSQL');
   ejecutarSqlApp({ text: 'DELETE FROM cuentas WHERE correo = $1', params: [correo] });
+  revisar(compose(['up', '-d', '--no-deps', '--force-recreate', '--wait', 'app']));
+  const appRecreada = idServicio('app');
+  assert.match(appRecreada, /^[0-9a-f]{64}$/);
+  assert.notEqual(appRecreada, idApp);
+  await comprobarTraefik(appRecreada);
+  t.diagnostic(`HTTPS /salud y portada identificada antes y después de recrear app ${idApp.slice(0, 12)} a ${appRecreada.slice(0, 12)} por ${redTraefik}`);
   t.diagnostic(`Ensayo ${config.name}: app ${idApp.slice(0, 12)} y PostgreSQL ${idPostgres.slice(0, 12)} sanos · redes app ${redesApp.join(',')} y base ${redesPostgres.join(',')} · sin puertos publicados · volumen ${nombreVolumen} persistente · migración desde imagen ${resultado.versiones.join(',')} · escritura como casa_app y CREATE, ALTER, lectura del historial y TRUNCATE denegados con 42501`);
 });
 

@@ -9,6 +9,8 @@
 # Define SITE_DOMAIN, APP_IMAGE y ambas claves según .env.example.
 services:
   app:
+    labels:
+      traefik.docker.network: "${TRAEFIK_NETWORK:-${COMPOSE_PROJECT_NAME}_default}"
     environment:
       DATABASE_URL: "postgresql://casa_app:${POSTGRES_APP_PASSWORD:?Define POSTGRES_APP_PASSWORD en .env}@postgres:5432/${POSTGRES_DB:-casa_abierta}"
     depends_on:
