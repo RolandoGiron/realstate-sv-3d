@@ -12,6 +12,36 @@ function validar(text, params) {
   if (!Array.isArray(params)) throw new TypeError('Los parámetros de la consulta deben ir en un arreglo.');
 }
 
+function validarTransaccion(sql) {
+  // Solo se leen las primeras palabras. El protocolo extendido de PostgreSQL se
+  // encarga de rechazar varias sentencias en una misma consulta.
+  const inicio = /[ \t\r\n\f\v]+|--[^\r\n]*|\/\*|;|[a-z_][a-z0-9_$]*/iy;
+  const comentario = /\/\*|\*\//g;
+  const palabras = [];
+  while (palabras.length < 3) {
+    const token = inicio.exec(sql)?.[0];
+    if (!token || (token === ';' && palabras.length)) break;
+    if (token === '/*') {
+      let nivel = 1;
+      comentario.lastIndex = inicio.lastIndex;
+      while (nivel) {
+        const marca = comentario.exec(sql)?.[0];
+        if (!marca) return; // PostgreSQL rechazará el comentario incompleto.
+        nivel += marca === '/*' ? 1 : -1;
+      }
+      inicio.lastIndex = comentario.lastIndex;
+    } else if (/^[a-z_]/i.test(token)) {
+      palabras.push(token.toUpperCase());
+    }
+  }
+  const [comando, segundo, tercero] = palabras;
+  const rollbackLocal = segundo === 'TO' || (['WORK', 'TRANSACTION'].includes(segundo) && tercero === 'TO');
+  if (['BEGIN', 'START', 'COMMIT', 'END', 'ABORT'].includes(comando)
+    || (comando === 'ROLLBACK' && !rollbackLocal) || (comando === 'PREPARE' && segundo === 'TRANSACTION')) {
+    throw new Error('El grupo de conexiones controla la transacción.');
+  }
+}
+
 export function databaseUrl(env = process.env) {
   const url = env.DATABASE_URL;
   if (typeof url !== 'string' || !url.trim()) throw new Error('Falta DATABASE_URL con la dirección de PostgreSQL.');
@@ -48,7 +78,12 @@ export function createPool(config = databaseUrl()) {
     const client = await pool.connect();
     let sana = true;
     let fase = 'inicio';
-    const consulta = (text, params = []) => { validar(text, params); return client.query(text, params); };
+    async function consulta(text, params = []) {
+      if (fase !== 'cuerpo') throw new Error('La transacción ya no está activa.');
+      validar(text, params);
+      validarTransaccion(text);
+      return client.query({ text, values: params, queryMode: 'extended' });
+    }
     try {
       await client.query('BEGIN');
       fase = 'cuerpo';
@@ -60,7 +95,9 @@ export function createPool(config = databaseUrl()) {
       }
       return resultado;
     } catch (error) {
-      if (fase === 'cuerpo') {
+      const falloEnCuerpo = fase === 'cuerpo';
+      fase = 'fallida';
+      if (falloEnCuerpo) {
         try { await client.query('ROLLBACK'); }
         catch { sana = false; }
       } else {

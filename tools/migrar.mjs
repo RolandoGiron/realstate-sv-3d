@@ -120,6 +120,15 @@ async function configurarAplicacion(client, clave) {
     await client.query('GRANT USAGE ON SCHEMA public TO casa_app');
     await client.query(`GRANT SELECT, INSERT, UPDATE, DELETE
       ON public.cuentas, public.responsables, public.casas, public.consultas, public.citas TO casa_app`);
+    await client.query('REVOKE ALL PRIVILEGES ON public.migraciones FROM casa_app');
+    await client.query(`DO $$
+      BEGIN
+        IF has_table_privilege('casa_app', 'public.migraciones',
+             'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN')
+           OR has_any_column_privilege('casa_app', 'public.migraciones', 'SELECT, INSERT, UPDATE, REFERENCES') THEN
+          RAISE EXCEPTION 'El rol casa_app conserva permisos sobre el historial de migraciones';
+        END IF;
+      END $$`);
     const { rows: [{ sentencia }] } = await client.query(
       "SELECT format('ALTER ROLE casa_app LOGIN PASSWORD %L', $1::text) AS sentencia", [clave]);
     try { await client.query(sentencia); }

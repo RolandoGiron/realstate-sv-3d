@@ -374,6 +374,12 @@ test('R3 ensayo: aplicación conectada, PostgreSQL sin puertos en red privada, v
   assert.ok(montajes.includes(`volume ${nombreVolumen} /var/lib/postgresql`));
   assert.equal(JSON.parse(dockerSalida(['volume', 'inspect', nombreVolumen]))[0].Driver, 'local');
 
+  const sqlPostgres = sql => dockerSalida(['exec', idPostgres, 'sh', '-c',
+    'exec psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"', 'psql', sql]);
+  const accesoHistorial = "SELECT has_table_privilege('casa_app', 'public.migraciones', 'SELECT')";
+  assert.equal(sqlPostgres(accesoHistorial), 'f');
+  sqlPostgres('GRANT SELECT ON public.migraciones TO casa_app');
+  assert.equal(sqlPostgres(accesoHistorial), 't');
   const migracion = compose(['run', '--rm', '--no-deps', 'migrar']);
   assert.equal(migracion.error, undefined);
   assert.equal(migracion.status, 0, migracion.stderr);
@@ -382,6 +388,17 @@ test('R3 ensayo: aplicación conectada, PostgreSQL sin puertos en red privada, v
   assert.ok(lineaJson, 'La migración debe informar su resultado JSON.');
   const resultado = JSON.parse(lineaJson);
   assert.deepEqual(resultado, { aplicadas: [], versiones: [1, 2] });
+  assert.equal(sqlPostgres(accesoHistorial), 'f');
+
+  sqlPostgres('GRANT SELECT (version) ON public.migraciones TO PUBLIC');
+  try {
+    const permisosHeredados = compose(['run', '--rm', '--no-deps', 'migrar']);
+    assert.ifError(permisosHeredados.error);
+    assert.equal(permisosHeredados.status, 1);
+    assert.match(permisosHeredados.stderr, /conserva permisos sobre el historial/);
+  } finally {
+    sqlPostgres('REVOKE SELECT (version) ON public.migraciones FROM PUBLIC');
+  }
 
   const scriptApp = `import { createPool } from './app/db.mjs';
 const db = createPool();
@@ -959,6 +976,38 @@ test('el grupo de conexiones parametriza, revierte transacciones y se cierra ord
     await assert.rejects(() => db.transaction(async () => 1), /cerrado/);
     assert.throws(() => db.connect(), /cerrado/);
     await db.close();
+  });
+});
+
+test('solo el pool puede cerrar la transacción y una consulta del callback ejecuta una sola sentencia', { skip: sinBase ? pendienteBase : false }, async () => {
+  await conEsquema(async ({ db }) => {
+    await migrar(db);
+    const correo = 'sin-confirmar@ejemplo.test';
+    for (const sql of ['COMMIT', ';; /* -- /* anidado */ */ -- comentario\r\n End',
+      'ABORT', 'ROLLBACK AND CHAIN', "PREPARE /* comentario */ TRANSACTION 't008'"]) {
+      await assert.rejects(() => db.transaction(async q => {
+        await insertarCuenta(q, correo);
+        await q(sql);
+        throw new Error('fallo después del control transaccional');
+      }), /grupo de conexiones controla la transacción/);
+    }
+    await assert.rejects(() => db.transaction(async q => {
+      await insertarCuenta(q, correo);
+      await q('SELECT 1; COMMIT');
+    }), error => error.code === '42601');
+    const { rows } = await db.query('SELECT correo FROM cuentas WHERE correo = $1', [correo]);
+    assert.deepEqual(rows, []);
+
+    let consultaAnterior;
+    await db.transaction(async q => {
+      consultaAnterior = q;
+      await q('SAVEPOINT t008');
+      await assert.rejects(() => q('SELECT 1 / 0'), error => error.code === '22012');
+      await q('ROLLBACK /* comentario */ WORK TO SAVEPOINT t008');
+      await insertarCuenta(q, correo);
+    });
+    await assert.rejects(() => consultaAnterior('SELECT 1'), /ya no está activa/);
+    assert.deepEqual((await db.query('SELECT correo FROM cuentas')).rows, [{ correo }]);
   });
 });
 
