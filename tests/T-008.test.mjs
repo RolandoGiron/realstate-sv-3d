@@ -605,6 +605,31 @@ test('R1/R1b: el control transaccional se rechaza antes de enviar el SQL con LF,
         unlinkSync(join(directorio, maliciosa));
       }
 
+      // Un SELECT con palabras begin y atomic no abre un cuerpo BEGIN ATOMIC falso ni oculta un COMMIT.
+      const falsoAtomico = nombreMigracion(version, 'begin-atomic-falso');
+      writeFileSync(join(directorio, falsoAtomico), [
+        'CREATE TABLE cambio_parcial_atomic_t008 (id integer PRIMARY KEY);',
+        "INSERT INTO cuentas (correo) VALUES ('parcial@ejemplo.test');",
+        'SELECT begin, atomic FROM (VALUES (1, 2)) AS palabras(begin, atomic);',
+        'COMMIT;',
+        'SELECT * FROM tabla_faltante_t008;',
+        ''
+      ].join('\n'));
+      await assert.rejects(() => migrar(db, { directorio }), error => {
+        assert.match(error.message, new RegExp(`${falsoAtomico} contiene COMMIT`));
+        return true;
+      });
+      const { rows: [parcialAtomico] } = await db.query(
+        "SELECT to_regclass('cambio_parcial_atomic_t008') AS existente");
+      assert.equal(parcialAtomico.existente, null, 'El COMMIT tras SELECT begin, atomic no debe crear la tabla parcial');
+      const { rows: [ficticiaAtomica] } = await db.query(
+        'SELECT count(*)::int AS n FROM cuentas WHERE correo = $1', ['parcial@ejemplo.test']);
+      assert.equal(ficticiaAtomica.n, 0);
+      assert.deepEqual(await fotoEsquema(admin, nombre), esquemaAntes);
+      assert.deepEqual(await fotoDatos(q), datosAntes);
+      assert.deepEqual(await historial(q), historiaAntes);
+      unlinkSync(join(directorio, falsoAtomico));
+
       // Comentarios (incluido uno terminado en CR), cadenas, bloques de dólar y CASE ... END no son control transaccional.
       const valida = nombreMigracion(version, 'valida');
       writeFileSync(join(directorio, valida), [
@@ -612,6 +637,8 @@ test('R1/R1b: el control transaccional se rechaza antes de enviar el SQL con LF,
         '/* START TRANSACTION; /* BEGIN; anidado */ SAVEPOINT x; */',
         'CREATE TABLE t008_valida (id integer PRIMARY KEY, texto text NOT NULL);',
         "-- COMMIT; nota terminada en CR\rINSERT INTO t008_valida (id, texto) VALUES (1, 'COMMIT; ROLLBACK; BEGIN;');",
+        'SELECT begin, atomic FROM (VALUES (1, 2)) AS palabras(begin, atomic);',
+        'CREATE FUNCTION t008_suma_valida(a integer, b integer) RETURNS integer LANGUAGE SQL BEGIN ATOMIC SELECT a + b; END;',
         'DO $$',
         'BEGIN',
         "  INSERT INTO t008_valida (id, texto) VALUES (2, 'bloque');",

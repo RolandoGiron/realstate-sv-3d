@@ -26,8 +26,9 @@ const patronMigracion = /^[0-9]{3}-[a-z0-9]+(?:-[a-z0-9]+)*\.sql$/;
 // servidor. El ejecutor abre y cierra la transacción de cada archivo; un COMMIT, ROLLBACK,
 // BEGIN o SAVEPOINT intermedio podría confirmar cambios parciales fuera del historial.
 // Se ignoran comentarios (también anidados), cadenas, identificadores entrecomillados,
-// bloques de dólar y cuerpos SQL BEGIN ATOMIC válidos. Solo cuentan las palabras al inicio
-// de una sentencia, para no confundir CASE ... END con un COMMIT.
+// bloques de dólar y cuerpos SQL BEGIN ATOMIC válidos de CREATE FUNCTION o PROCEDURE.
+// Solo cuentan las palabras al inicio de una sentencia, para no confundir CASE ... END
+// con un COMMIT ni SELECT begin, atomic con la apertura de un cuerpo atómico.
 function validarControlTransaccional(sql, archivo) {
   let i = 0;
   const n = sql.length;
@@ -53,18 +54,25 @@ function validarControlTransaccional(sql, archivo) {
     if (!palabras.length) return;
     const [primero, segundo] = palabras;
     if (cuerpoAtomico > 0) {
-      if (primero === 'BEGIN' && segundo === 'ATOMIC') cuerpoAtomico++;
-      else if (primero === 'END') cuerpoAtomico--;
-      return;
+      if (primero === 'BEGIN' && segundo === 'ATOMIC') { cuerpoAtomico++; return; }
+      if (primero === 'END') { cuerpoAtomico--; return; }
+      // Las sentencias internas del cuerpo siguen sujetas al control transaccional.
     }
-    const posicionAtomico = palabras.findIndex((palabra, indice) => palabra === 'BEGIN' && palabras[indice + 1] === 'ATOMIC');
-    if (posicionAtomico !== -1) {
-      // Cuerpo BEGIN ATOMIC de una función o procedimiento SQL estándar.
-      const resto = palabras.slice(posicionAtomico + 2);
-      const cierres = resto.filter(palabra => palabra === 'END').length;
-      const aperturas = resto.filter((palabra, indice) => palabra === 'BEGIN' && resto[indice + 1] === 'ATOMIC').length;
-      cuerpoAtomico = Math.max(0, 1 + aperturas - cierres);
-      return;
+    const esCabeceraRutina = primero === 'CREATE' && (() => {
+      let indice = 1;
+      if (palabras[1] === 'OR' && palabras[2] === 'REPLACE') indice = 3;
+      return palabras[indice] === 'FUNCTION' || palabras[indice] === 'PROCEDURE';
+    })();
+    if (cuerpoAtomico === 0 && esCabeceraRutina) {
+      const posicionAtomico = palabras.findIndex((palabra, indice) => palabra === 'BEGIN' && palabras[indice + 1] === 'ATOMIC');
+      if (posicionAtomico !== -1) {
+        // Cuerpo BEGIN ATOMIC de una función o procedimiento SQL estándar.
+        const resto = palabras.slice(posicionAtomico + 2);
+        const cierres = resto.filter(palabra => palabra === 'END').length;
+        const aperturas = resto.filter((palabra, indice) => palabra === 'BEGIN' && resto[indice + 1] === 'ATOMIC').length;
+        cuerpoAtomico = Math.max(0, 1 + aperturas - cierres);
+        return;
+      }
     }
     let control = null;
     if (primero === 'BEGIN') control = 'BEGIN';
