@@ -41,14 +41,18 @@ function bloqueServicio(yaml, nombre) {
   return lineas.slice(inicio, fin).join('\n');
 }
 
-async function conEsquema(trabajo, { max = 10 } = {}) {
+async function conEsquema(trabajo, { max = 10, url = urlBase } = {}) {
   const nombre = 't008_' + randomBytes(6).toString('hex');
-  const admin = createPool(urlBase);
-  const db = createPool({ connectionString: urlBase, max, options: `-c search_path=${nombre},public` });
+  const admin = createPool(url);
+  const direccion = new URL(url);
+  direccion.searchParams.set('options', `-c search_path=${nombre},public`);
+  const db = createPool({ connectionString: direccion.href, max });
   let creado = false;
   try {
     await admin.query(`CREATE SCHEMA ${nombre}`);
     creado = true;
+    const { rows: [{ esquema }] } = await db.query('SELECT current_schema() AS esquema');
+    assert.equal(esquema, nombre, 'La prueba debe escribir en su propio esquema.');
     return await trabajo({ nombre, admin, db });
   } finally {
     await db.close().catch(() => {});
@@ -311,6 +315,14 @@ test('R3: Compose valida la variante Traefik con PostgreSQL privado, volumen y D
 const pendienteEnsayo = 'Pendiente: despliega compose.traefik.yaml y compose.traefik.postgres.yaml en ensayo y repite con T008_ENSAYO=1, SITE_DOMAIN, APP_IMAGE, POSTGRES_PASSWORD y POSTGRES_APP_PASSWORD.';
 const ensayo = { skip: process.env.T008_ENSAYO !== '1' ? pendienteEnsayo : (docker ? false : pendienteDocker) };
 
+function comprobarVolumen(volumen, proyecto, clave) {
+  assert.equal(volumen.Driver, 'local');
+  assert.equal(volumen.Scope, 'local');
+  assert.equal(Object.keys(volumen.Options ?? {}).length, 0, 'El volumen de ensayo no puede tener opciones de montaje compartido.');
+  assert.equal(volumen.Labels?.['com.docker.compose.project'], proyecto);
+  assert.equal(volumen.Labels?.['com.docker.compose.volume'], clave);
+}
+
 test('R3 ensayo: HTTPS llega al contenedor recreado y la base privada conserva sus datos', ensayo, async t => {
   const variables = {
     SITE_DOMAIN: process.env.SITE_DOMAIN ?? '',
@@ -344,6 +356,23 @@ test('R3 ensayo: HTTPS llega al contenedor recreado y la base privada conserva s
   const idPostgres = idServicio('postgres');
   assert.match(idApp, /^[0-9a-f]{64}$/);
   assert.match(idPostgres, /^[0-9a-f]{64}$/);
+  const montajes = id => dockerSalida(['inspect', id, '--format',
+    '{{range .Mounts}}{{.Type}} {{.Name}} {{.Destination}}\n{{end}}']).split('\n').filter(Boolean);
+  function comprobarMontajes(id, clave, destino) {
+    const volumen = config.volumes[clave].name;
+    assert.deepEqual(montajes(id), [`volume ${volumen} ${destino}`]);
+    comprobarVolumen(JSON.parse(dockerSalida(['volume', 'inspect', volumen]))[0], config.name, clave);
+  }
+  comprobarMontajes(idApp, 'casa_data', '/app/data');
+  comprobarMontajes(idPostgres, 'postgres_data', '/var/lib/postgresql');
+  const volumenConOpciones = dockerSalida(['volume', 'create', '--driver', 'local', '--opt', 'type=none',
+    '--opt', 'o=bind', '--opt', 'device=' + tmpdir(), 't008-volumen-' + randomBytes(6).toString('hex')]);
+  try {
+    const [volumen] = JSON.parse(dockerSalida(['volume', 'inspect', volumenConOpciones]));
+    assert.throws(() => comprobarVolumen(volumen, config.name, 'postgres_data'), /montaje compartido/);
+  } finally {
+    dockerSalida(['volume', 'rm', volumenConOpciones]);
+  }
 
   const redTraefik = config.services.app.labels['traefik.docker.network'];
   assert.equal(redTraefik, nombreRed('default'));
@@ -407,21 +436,29 @@ test('R3 ensayo: HTTPS llega al contenedor recreado y la base privada conserva s
   assert.equal(comparacionConexion.status, 0);
   const coincideConexion = JSON.parse(comparacionConexion.stdout.trim()).coincide === true;
   assert.equal(coincideConexion, true, mensajeConexion);
-  const montajes = dockerSalida(['inspect', idPostgres, '--format',
-    '{{range .Mounts}}{{.Type}} {{.Name}} {{.Destination}}\n{{end}}']).split('\n').filter(Boolean);
-  assert.ok(montajes.includes(`volume ${nombreVolumen} /var/lib/postgresql`));
-  assert.equal(JSON.parse(dockerSalida(['volume', 'inspect', nombreVolumen]))[0].Driver, 'local');
-
   const sqlPostgres = sql => dockerSalida(['exec', idPostgres, 'sh', '-c',
     'exec psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"', 'psql', sql]);
   const accesoHistorial = "SELECT has_table_privilege('casa_app', 'public.migraciones', 'SELECT')";
   const accesoTruncate = "SELECT has_table_privilege('casa_app', 'public.citas', 'TRUNCATE')";
-  assert.equal(sqlPostgres(accesoHistorial), 'f');
-  sqlPostgres('GRANT SELECT ON public.migraciones TO casa_app');
-  sqlPostgres('GRANT TRUNCATE ON public.citas TO casa_app');
-  assert.equal(sqlPostgres(accesoHistorial), 't');
-  assert.equal(sqlPostgres(accesoTruncate), 't');
-  const migracion = compose(['run', '--rm', '--no-deps', 'migrar']);
+  function conPermisosDirectos(trabajo) {
+    assert.equal(sqlPostgres(accesoHistorial), 'f');
+    assert.equal(sqlPostgres(accesoTruncate), 'f');
+    sqlPostgres('GRANT SELECT ON public.migraciones TO casa_app; GRANT TRUNCATE ON public.citas TO casa_app');
+    try {
+      assert.equal(sqlPostgres(accesoHistorial), 't');
+      assert.equal(sqlPostgres(accesoTruncate), 't');
+      return trabajo();
+    } finally {
+      sqlPostgres('REVOKE SELECT ON public.migraciones FROM casa_app; REVOKE TRUNCATE ON public.citas FROM casa_app');
+    }
+  }
+  const migracion = conPermisosDirectos(() => {
+    const ejecucion = compose(['run', '--rm', '--no-deps', 'migrar']);
+    assert.equal(ejecucion.status, 0, ejecucion.stderr);
+    assert.equal(sqlPostgres(accesoHistorial), 'f');
+    assert.equal(sqlPostgres(accesoTruncate), 'f');
+    return ejecucion;
+  });
   assert.equal(migracion.error, undefined);
   assert.equal(migracion.status, 0, migracion.stderr);
   const lineaJson = migracion.stdout.split(/\r?\n/).map(linea => linea.trim())
@@ -434,10 +471,16 @@ test('R3 ensayo: HTTPS llega al contenedor recreado y la base privada conserva s
 
   sqlPostgres('GRANT SELECT (version) ON public.migraciones TO PUBLIC');
   try {
-    const permisosHeredados = compose(['run', '--rm', '--no-deps', 'migrar']);
-    assert.ifError(permisosHeredados.error);
-    assert.equal(permisosHeredados.status, 1);
-    assert.match(permisosHeredados.stderr, /conserva permisos sobre el historial/);
+    conPermisosDirectos(() => {
+      const permisosHeredados = compose(['run', '--rm', '--no-deps', 'migrar']);
+      assert.ifError(permisosHeredados.error);
+      assert.equal(permisosHeredados.status, 1);
+      assert.match(permisosHeredados.stderr, /conserva permisos sobre el historial/);
+      assert.equal(sqlPostgres(accesoHistorial), 't');
+      assert.equal(sqlPostgres(accesoTruncate), 't');
+    });
+    assert.equal(sqlPostgres(accesoHistorial), 'f');
+    assert.equal(sqlPostgres(accesoTruncate), 'f');
   } finally {
     sqlPostgres('REVOKE SELECT (version) ON public.migraciones FROM PUBLIC');
   }
@@ -492,6 +535,7 @@ await db.close();`]);
   const appRecreada = idServicio('app');
   assert.match(appRecreada, /^[0-9a-f]{64}$/);
   assert.notEqual(appRecreada, idApp);
+  comprobarMontajes(appRecreada, 'casa_data', '/app/data');
   await comprobarTraefik(appRecreada);
   t.diagnostic(`HTTPS /salud y portada identificada antes y después de recrear app ${idApp.slice(0, 12)} a ${appRecreada.slice(0, 12)} por ${redTraefik}`);
   t.diagnostic(`Ensayo ${config.name}: app ${idApp.slice(0, 12)} y PostgreSQL ${idPostgres.slice(0, 12)} sanos · redes app ${redesApp.join(',')} y base ${redesPostgres.join(',')} · sin puertos publicados · volumen ${nombreVolumen} persistente · migración desde imagen ${resultado.versiones.join(',')} · escritura como casa_app y CREATE, ALTER, lectura del historial y TRUNCATE denegados con 42501`);
@@ -507,6 +551,15 @@ test('app/db.mjs no abre conexiones al importarse y valida DATABASE_URL y los pa
   assert.throws(() => createPool(''), /Falta la dirección de PostgreSQL/);
   assert.throws(() => createPool({}), /Falta la dirección de PostgreSQL/);
   assert.throws(() => createPool({ connectionString: '' }), /Falta la dirección de PostgreSQL/);
+});
+
+test('las opciones de la URL de ensayo no pueden eludir el esquema desechable', { skip: sinBase ? pendienteBase : false }, async () => {
+  const url = new URL(urlBase);
+  url.searchParams.set('options', '-c search_path=public');
+  await conEsquema(async ({ nombre, db }) => {
+    const { rows: [{ esquema }] } = await db.query('SELECT current_schema() AS esquema');
+    assert.equal(esquema, nombre);
+  }, { url: url.href });
 });
 
 test('migración inicial, datos ficticios y reaplicación paralela conservan esquema, historial y datos', { skip: sinBase ? pendienteBase : false }, async () => {
