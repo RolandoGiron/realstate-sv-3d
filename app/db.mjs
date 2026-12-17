@@ -42,6 +42,12 @@ function validarTransaccion(sql) {
   }
 }
 
+function prepararConsulta(text, params) {
+  validar(text, params);
+  validarTransaccion(text);
+  return { text, values: params, queryMode: 'extended' };
+}
+
 export function databaseUrl(env = process.env) {
   const url = env.DATABASE_URL;
   if (typeof url !== 'string' || !url.trim()) throw new Error('Falta DATABASE_URL con la dirección de PostgreSQL.');
@@ -66,8 +72,7 @@ export function createPool(config = databaseUrl()) {
 
   async function query(text, params = []) {
     comprobarAbierto();
-    validar(text, params);
-    return pool.query(text, params);
+    return pool.query(prepararConsulta(text, params));
   }
 
   // Ejecuta la función dentro de una transacción sobre una conexión propia. Si la conexión falla,
@@ -80,9 +85,7 @@ export function createPool(config = databaseUrl()) {
     let fase = 'inicio';
     async function consulta(text, params = []) {
       if (fase !== 'cuerpo') throw new Error('La transacción ya no está activa.');
-      validar(text, params);
-      validarTransaccion(text);
-      return client.query({ text, values: params, queryMode: 'extended' });
+      return client.query(prepararConsulta(text, params));
     }
     try {
       await client.query('BEGIN');
@@ -119,10 +122,21 @@ export function createPool(config = databaseUrl()) {
     await pool.end();
   }
 
+  function connect() {
+    comprobarAbierto();
+    return pool.connect().then(client => {
+      // El migrador controla la sesión reservada. Al liberarla se descarta cualquier
+      // estado de sesión o transacción abierta antes de aceptar consultas del grupo.
+      const liberar = client.release.bind(client);
+      client.release = () => liberar(true);
+      return client;
+    });
+  }
+
   return {
     query,
     transaction,
-    connect: () => { comprobarAbierto(); return pool.connect(); },
+    connect,
     close,
     get cerrado() { return fin; }
   };

@@ -41,10 +41,10 @@ function bloqueServicio(yaml, nombre) {
   return lineas.slice(inicio, fin).join('\n');
 }
 
-async function conEsquema(trabajo) {
+async function conEsquema(trabajo, { max = 10 } = {}) {
   const nombre = 't008_' + randomBytes(6).toString('hex');
   const admin = createPool(urlBase);
-  const db = createPool({ connectionString: urlBase, options: `-c search_path=${nombre},public` });
+  const db = createPool({ connectionString: urlBase, max, options: `-c search_path=${nombre},public` });
   let creado = false;
   try {
     await admin.query(`CREATE SCHEMA ${nombre}`);
@@ -1024,6 +1024,26 @@ test('solo el pool puede cerrar la transacción y una consulta del callback ejec
     await assert.rejects(() => consultaAnterior('SELECT 1'), /ya no está activa/);
     assert.deepEqual((await db.query('SELECT correo FROM cuentas')).rows, [{ correo }]);
   });
+});
+
+test('el pool no reutiliza una transacción abierta al consultar o liberar una sesión reservada', { skip: sinBase ? pendienteBase : false }, async () => {
+  await conEsquema(async ({ nombre, admin, db }) => {
+    await migrar(db);
+    await assert.rejects(() => db.query('/* sesión pública */ BEGIN'), /grupo de conexiones controla la transacción/);
+    await assert.rejects(() => db.query('SELECT 1; BEGIN'), error => error.code === '42601');
+
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('INSERT INTO cuentas (correo) VALUES ($1)', ['reservada@ejemplo.test']);
+    } finally {
+      client.release();
+    }
+    await db.query('INSERT INTO cuentas (correo) VALUES ($1)', ['confirmada@ejemplo.test']);
+    await db.close();
+    const { rows } = await admin.query(`SELECT correo FROM ${nombre}.cuentas ORDER BY correo`);
+    assert.deepEqual(rows, [{ correo: 'confirmada@ejemplo.test' }]);
+  }, { max: 1 });
 });
 
 test('databaseUrl exige una dirección PostgreSQL válida', () => {
