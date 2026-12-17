@@ -63,16 +63,24 @@ export function createPool(config = databaseUrl()) {
   const options = typeof config === 'string' ? { connectionString: config } : { ...config };
   if (typeof options.connectionString !== 'string' || !options.connectionString) throw new Error('Falta la dirección de PostgreSQL.');
   const pool = new pg.Pool({ max: 10, idleTimeoutMillis: 30_000, connectionTimeoutMillis: 5_000, ...options });
-  let fin = false;
+  const pendientes = new Set();
+  let cierre;
   // Un cliente inactivo que pierde la conexión emite «error» en el grupo; sin receptor, Node detendría el proceso.
   // Solo se registra el código: nunca la dirección ni la clave.
   pool.on('error', error => console.error('Error de PostgreSQL:', error.code || error.cause?.code || error.name));
 
-  function comprobarAbierto() { if (fin) throw new Error(cerrado); }
+  function comprobarAbierto() { if (cierre) throw new Error(cerrado); }
+
+  function seguir(operacion) {
+    pendientes.add(operacion);
+    const terminar = () => pendientes.delete(operacion);
+    operacion.then(terminar, terminar);
+    return operacion;
+  }
 
   async function query(text, params = []) {
     comprobarAbierto();
-    return pool.query(prepararConsulta(text, params));
+    return seguir(pool.query(prepararConsulta(text, params)));
   }
 
   // Ejecuta la función dentro de una transacción sobre una conexión propia. Si la conexión falla,
@@ -80,6 +88,10 @@ export function createPool(config = databaseUrl()) {
   async function transaction(trabajo) {
     comprobarAbierto();
     if (typeof trabajo !== 'function') throw new TypeError('La transacción necesita una función.');
+    return seguir(ejecutarTransaccion(trabajo));
+  }
+
+  async function ejecutarTransaccion(trabajo) {
     const client = await pool.connect();
     let sana = true;
     let fase = 'inicio';
@@ -115,22 +127,21 @@ export function createPool(config = databaseUrl()) {
     }
   }
 
-  // Espera a que se devuelvan las conexiones en uso y cierra todas. Repetirlo no tiene efecto.
-  async function close() {
-    if (fin) return;
-    fin = true;
-    await pool.end();
+  // Drena el trabajo aceptado, incluso el que todavía espera una conexión.
+  function close() {
+    cierre ??= Promise.allSettled(pendientes).then(() => pool.end());
+    return cierre;
   }
 
   function connect() {
     comprobarAbierto();
-    return pool.connect().then(client => {
+    return seguir(pool.connect().then(client => {
       // El migrador controla la sesión reservada. Al liberarla se descarta cualquier
       // estado de sesión o transacción abierta antes de aceptar consultas del grupo.
       const liberar = client.release.bind(client);
       client.release = () => liberar(true);
       return client;
-    });
+    }));
   }
 
   return {
@@ -138,6 +149,6 @@ export function createPool(config = databaseUrl()) {
     transaction,
     connect,
     close,
-    get cerrado() { return fin; }
+    get cerrado() { return Boolean(cierre); }
   };
 }

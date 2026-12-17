@@ -1046,6 +1046,26 @@ test('el pool no reutiliza una transacción abierta al consultar o liberar una s
   }, { max: 1 });
 });
 
+test('el cierre espera las consultas, transacciones y conexiones pedidas antes de cerrar', { skip: sinBase ? pendienteBase : false }, async () => {
+  await conEsquema(async ({ nombre, admin, db }) => {
+    await migrar(db);
+    const reservada = await db.connect();
+    const consulta = db.query('INSERT INTO cuentas (correo) VALUES ($1)', ['consulta@ejemplo.test']);
+    const transaccion = db.transaction(q => insertarCuenta(q, 'transaccion@ejemplo.test'));
+    const ultima = db.connect().then(async client => {
+      try { await insertarCuenta(client.query.bind(client), 'reservada@ejemplo.test'); }
+      finally { client.release(); }
+    });
+    const cierre = db.close();
+    assert.equal(db.close(), cierre);
+    reservada.release();
+    await Promise.all([consulta, transaccion, ultima, cierre]);
+    await assert.rejects(() => db.query('SELECT 1'), /cerrado/);
+    const { rows } = await admin.query(`SELECT correo FROM ${nombre}.cuentas ORDER BY correo`);
+    assert.deepEqual(rows.map(fila => fila.correo), ['consulta@ejemplo.test', 'reservada@ejemplo.test', 'transaccion@ejemplo.test']);
+  }, { max: 1 });
+});
+
 test('databaseUrl exige una dirección PostgreSQL válida', () => {
   assert.throws(() => databaseUrl({}), /Falta DATABASE_URL/);
   assert.throws(() => databaseUrl({ DATABASE_URL: 'http://ejemplo.test' }), /postgresql/);
