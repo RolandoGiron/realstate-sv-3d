@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createPool } from '../app/db.mjs';
+import { createPool, databaseUrl } from '../app/db.mjs';
 
 // Migraciones versionadas de PostgreSQL. Cada archivo migraciones/NNN-nombre.sql se aplica dentro
 // de una transacción propia y queda registrado en la tabla migraciones junto con su huella SHA-256.
@@ -89,15 +89,51 @@ async function aplicar(client, migracion) {
     if (estado.valor !== '1') throw new Error('la migración alteró la transacción externa del ejecutor');
     await client.query('INSERT INTO migraciones (version, nombre, sha256, duracion_ms) VALUES ($1, $2, $3, $4)',
       [migracion.version, migracion.nombre, migracion.sha256, Date.now() - inicio]);
-    await client.query('COMMIT');
+    const confirmacion = await client.query('COMMIT');
+    if (confirmacion.command !== 'COMMIT') throw new Error('PostgreSQL revirtió la migración.');
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
     throw new Error(`La migración ${migracion.archivo} falló y no se aplicó: ${redactarCredenciales(error.message)}`, { cause: error });
   }
 }
 
+// La aplicación solo opera sobre las tablas de negocio. El historial y el esquema
+// pertenecen al rol que aplica las migraciones, también en volúmenes ya inicializados.
+async function configurarAplicacion(client, clave) {
+  await client.query('BEGIN');
+  try {
+    await client.query(`DO $$
+      BEGIN
+        IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'casa_app') THEN
+          CREATE ROLE casa_app LOGIN;
+        END IF;
+        IF EXISTS (SELECT FROM pg_roles r WHERE rolname = 'casa_app' AND (
+          rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls
+          OR EXISTS (SELECT FROM pg_auth_members WHERE member = r.oid)
+          OR EXISTS (SELECT FROM pg_shdepend WHERE refclassid = 'pg_authid'::regclass
+                       AND refobjid = r.oid AND deptype = 'o')
+        )) OR has_schema_privilege('casa_app', 'public', 'CREATE')
+           OR has_database_privilege('casa_app', current_database(), 'CREATE') THEN
+          RAISE EXCEPTION 'El rol casa_app ya existe con privilegios incompatibles';
+        END IF;
+      END $$`);
+    await client.query('GRANT USAGE ON SCHEMA public TO casa_app');
+    await client.query(`GRANT SELECT, INSERT, UPDATE, DELETE
+      ON public.cuentas, public.responsables, public.casas, public.consultas, public.citas TO casa_app`);
+    const { rows: [{ sentencia }] } = await client.query(
+      "SELECT format('ALTER ROLE casa_app LOGIN PASSWORD %L', $1::text) AS sentencia", [clave]);
+    try { await client.query(sentencia); }
+    catch { throw new Error('No se pudo configurar la contraseña de casa_app.'); }
+    const confirmacion = await client.query('COMMIT');
+    if (confirmacion.command !== 'COMMIT') throw new Error('PostgreSQL revirtió la configuración de casa_app.');
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  }
+}
+
 // Aplica las migraciones pendientes con las consultas del grupo `db` y devuelve las que aplicó.
-export async function migrar(db, { directorio = directorioMigraciones, esperaBloqueoMs = 30_000 } = {}) {
+export async function migrar(db, { directorio = directorioMigraciones, esperaBloqueoMs = 30_000, claveAplicacion } = {}) {
   const migraciones = leerMigraciones(directorio);
   const client = await db.connect();
   let bloqueado = false;
@@ -115,6 +151,7 @@ export async function migrar(db, { directorio = directorioMigraciones, esperaBlo
       await aplicar(client, migracion);
       resultado.aplicadas.push(migracion.version);
     }
+    if (claveAplicacion !== undefined) await configurarAplicacion(client, claveAplicacion);
     return resultado;
   } finally {
     if (bloqueado) {
@@ -130,8 +167,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   // Uso: DATABASE_URL=postgresql://... node tools/migrar.mjs
   let db;
   try {
-    db = createPool();
-    const { aplicadas, previas } = await migrar(db);
+    const url = databaseUrl();
+    const configurar = process.argv.includes('--configurar-app');
+    const claveAplicacion = configurar ? process.env.POSTGRES_APP_PASSWORD : undefined;
+    if (configurar) {
+      const direccion = new URL(url);
+      if (!claveAplicacion || !/^[a-zA-Z0-9._~-]+$/.test(claveAplicacion)
+        || claveAplicacion === decodeURIComponent(direccion.password) || direccion.username === 'casa_app') {
+        throw new Error('Define POSTGRES_APP_PASSWORD con una clave válida y distinta de la del rol de migración.');
+      }
+    }
+    db = createPool(url);
+    const { aplicadas, previas } = await migrar(db, { claveAplicacion });
     console.log(JSON.stringify({ aplicadas, versiones: [...previas, ...aplicadas].sort((a, b) => a - b) }));
   } catch (error) {
     console.error('Migración no completada: ' + error.message);

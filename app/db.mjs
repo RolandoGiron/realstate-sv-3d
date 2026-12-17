@@ -54,8 +54,10 @@ export function createPool(config = databaseUrl()) {
       fase = 'cuerpo';
       const resultado = await trabajo(consulta);
       fase = 'confirmar';
-      await client.query('COMMIT');
-      fase = 'hecha';
+      const confirmacion = await client.query('COMMIT');
+      if (confirmacion.command !== 'COMMIT') {
+        throw new Error('PostgreSQL revirtió la transacción sin confirmarla.');
+      }
       return resultado;
     } catch (error) {
       if (fase === 'cuerpo') {

@@ -176,8 +176,8 @@ test('contrato de imagen y Compose: migraciones incluidas, PostgreSQL con volume
   assert.doesNotMatch(postgres, /default/, 'La base solo debe estar en la red privada');
 
   const app = bloqueServicio(yaml, 'app');
-  assert.match(app, /DATABASE_URL: "postgresql:\/\/\$\{POSTGRES_USER:-casa\}:\$\{POSTGRES_PASSWORD:\?[^}]+\}@postgres:5432\/\$\{POSTGRES_DB:-casa_abierta\}"/);
-  assert.match(app, /depends_on:\s*\n\s+postgres:\s*\n\s+condition: service_healthy/);
+  assert.match(app, /DATABASE_URL: "postgresql:\/\/casa_app:\$\{POSTGRES_APP_PASSWORD:\?/);
+  assert.match(app, /depends_on:\s*\n\s+migrar:\s*\n\s+condition: service_completed_successfully/);
   assert.match(app, /^\s+- default$/m);
   assert.match(app, /^\s+- privada$/m);
 
@@ -201,8 +201,8 @@ test('contrato de imagen y Compose: migraciones incluidas, PostgreSQL con volume
   assert.match(postgresTraefik, /^\s+- privada$/m);
   assert.doesNotMatch(postgresTraefik, /default/, 'La base de Traefik solo debe estar en la red privada');
   const appTraefik = bloqueServicio(traefikOverlay, 'app');
-  assert.match(appTraefik, /DATABASE_URL: "postgresql:\/\/\$\{POSTGRES_USER:-casa\}:\$\{POSTGRES_PASSWORD:\?[^}]+\}@postgres:5432\/\$\{POSTGRES_DB:-casa_abierta\}"/);
-  assert.match(appTraefik, /depends_on:\s*\n\s+postgres:\s*\n\s+condition: service_healthy/);
+  assert.match(appTraefik, /DATABASE_URL: "postgresql:\/\/casa_app:\$\{POSTGRES_APP_PASSWORD:\?/);
+  assert.match(appTraefik, /depends_on:\s*\n\s+migrar:\s*\n\s+condition: service_completed_successfully/);
   assert.match(appTraefik, /^\s+- default$/m);
   assert.match(appTraefik, /^\s+- privada$/m);
   assert.match(traefikOverlay, /^volumes:\s*\n(?:.|\n)*?^  postgres_data:\s*$/m);
@@ -212,8 +212,22 @@ test('contrato de imagen y Compose: migraciones incluidas, PostgreSQL con volume
   assert.doesNotMatch(traefikOverlay, /^\s+(caddy|web|proxy):/m, 'El complemento no debe añadir otro proxy');
   const ejemplo = readFileSync(join(root, '.env.example'), 'utf8');
   assert.match(ejemplo, /^POSTGRES_PASSWORD=\S+/m);
-  assert.match(ejemplo, /compose\.traefik\.yaml -f compose\.traefik\.postgres\.yaml run --rm app node tools\/migrar\.mjs/);
+  assert.match(ejemplo, /^POSTGRES_APP_PASSWORD=\S+/m);
+  assert.match(ejemplo, /compose\.traefik\.yaml -f compose\.traefik\.postgres\.yaml run --rm migrar/);
 });
+
+function comprobarRolesCompose(servicios) {
+  const { app, migrar, postgres } = servicios;
+  assert.deepEqual(app.environment.DATABASE_URL, 'postgresql://casa_app:ClaveAppFicticia0002@postgres:5432/casa_abierta');
+  assert.ok(!Object.values(app.environment).some(valor => valor.includes('ClaveFicticia0001')));
+  assert.equal(migrar.environment.DATABASE_URL, 'postgresql://casa:ClaveFicticia0001@postgres:5432/casa_abierta');
+  assert.equal(migrar.environment.POSTGRES_APP_PASSWORD, 'ClaveAppFicticia0002');
+  assert.deepEqual(migrar.command, ['node', 'tools/migrar.mjs', '--configurar-app']);
+  assert.deepEqual(Object.keys(migrar.networks), ['privada']);
+  assert.equal(migrar.depends_on.postgres.condition, 'service_healthy');
+  assert.equal(app.depends_on.migrar.condition, 'service_completed_successfully');
+  assert.equal(postgres.environment.POSTGRES_PASSWORD, 'ClaveFicticia0001');
+}
 
 test('Compose valida compose.yaml y mantiene PostgreSQL aislado en la red interna', { skip: docker ? false : pendienteDocker }, () => {
   if (!temporalCompose) {
@@ -226,7 +240,8 @@ test('Compose valida compose.yaml y mantiene PostgreSQL aislado en la red intern
     ['compose', '-f', join(root, 'compose.yaml'), '--env-file', join(temporalCompose, 'vacia.env'), ...args],
     { cwd: root, env: { ...env, ...variables }, encoding: 'utf8', windowsHide: true, timeout: 60_000 });
 
-  const base = ejecutar({ SITE_DOMAIN: 'casa.ejemplo.test', POSTGRES_PASSWORD: 'ClaveFicticia0001' }, ['config', '--format', 'json']);
+  const variables = { SITE_DOMAIN: 'casa.ejemplo.test', POSTGRES_PASSWORD: 'ClaveFicticia0001', POSTGRES_APP_PASSWORD: 'ClaveAppFicticia0002' };
+  const base = ejecutar(variables, ['config', '--format', 'json']);
   assert.equal(base.error, undefined);
   assert.equal(base.status, 0, base.stderr);
   const config = JSON.parse(base.stdout);
@@ -235,14 +250,16 @@ test('Compose valida compose.yaml y mantiene PostgreSQL aislado en la red intern
   assert.ok(!config.services.postgres.ports || config.services.postgres.ports.length === 0);
   assert.deepEqual(Object.keys(config.services.app.networks).sort(), ['default', 'privada']);
   assert.deepEqual(Object.keys(config.services.web.networks || {}), ['default']);
-  assert.equal(config.services.app.environment.DATABASE_URL,
-    'postgresql://casa:ClaveFicticia0001@postgres:5432/casa_abierta');
+  comprobarRolesCompose(config.services);
   assert.equal(config.services.postgres.volumes[0].target, '/var/lib/postgresql');
   assert.ok(config.volumes.postgres_data);
 
-  const sinClave = ejecutar({ SITE_DOMAIN: 'casa.ejemplo.test' }, ['config', '--quiet']);
+  const sinClave = ejecutar({ ...variables, POSTGRES_PASSWORD: '' }, ['config', '--quiet']);
   assert.notEqual(sinClave.status, 0);
   assert.match(sinClave.stderr, /POSTGRES_PASSWORD/);
+  const sinClaveApp = ejecutar({ ...variables, POSTGRES_APP_PASSWORD: '' }, ['config', '--quiet']);
+  assert.notEqual(sinClaveApp.status, 0);
+  assert.match(sinClaveApp.stderr, /POSTGRES_APP_PASSWORD/);
 });
 
 test('R3: Compose valida la variante Traefik con PostgreSQL privado, volumen y DATABASE_URL', { skip: docker ? false : pendienteDocker }, () => {
@@ -259,14 +276,15 @@ test('R3: Compose valida la variante Traefik con PostgreSQL privado, volumen y D
   const variables = {
     SITE_DOMAIN: 'ensayo.casa.ejemplo.test',
     APP_IMAGE: 'realstate-sv-3d:ensayo-0123456789abcdef0123456789abcdef01234567',
-    POSTGRES_PASSWORD: 'ClaveFicticia0001'
+    POSTGRES_PASSWORD: 'ClaveFicticia0001',
+    POSTGRES_APP_PASSWORD: 'ClaveAppFicticia0002'
   };
   const base = ejecutar(variables, ['config', '--format', 'json']);
   assert.equal(base.error, undefined);
   assert.equal(base.status, 0, base.stderr);
   const config = JSON.parse(base.stdout);
   assert.equal(config.name, 'realstate-sv-3d-ensayo');
-  assert.deepEqual(Object.keys(config.services).sort(), ['app', 'postgres']);
+  assert.deepEqual(Object.keys(config.services).sort(), ['app', 'migrar', 'postgres']);
   assert.equal(config.services.postgres.image, 'postgres:18-alpine');
   assert.deepEqual(Object.keys(config.services.postgres.networks), ['privada']);
   assert.equal(config.networks.privada.internal, true);
@@ -276,14 +294,11 @@ test('R3: Compose valida la variante Traefik con PostgreSQL privado, volumen y D
   assert.deepEqual(Object.keys(config.services.app.networks).sort(), ['default', 'privada']);
   assert.equal(config.services.app.environment.SITE_ORIGIN, 'https://ensayo.casa.ejemplo.test');
   assert.equal(config.services.app.environment.TRUST_CADDY, '1');
-  assert.match(config.services.app.environment.DATABASE_URL,
-    /^postgresql:\/\/casa:ClaveFicticia0001@postgres:5432\/casa_abierta$/);
-  assert.equal(config.services.app.depends_on.postgres.condition, 'service_healthy');
+  comprobarRolesCompose(config.services);
+  assert.equal(config.services.migrar.labels['traefik.enable'], 'false');
   assert.equal(config.services.app.environment.APP_IMAGE, undefined);
   assert.match(config.services.app.labels['traefik.http.routers.realstate-sv-3d-ensayo.rule'],
     /Host\(`ensayo\.casa\.ejemplo\.test`\)/);
-  assert.equal(config.services.postgres.environment.POSTGRES_PASSWORD, 'ClaveFicticia0001');
-
   const sinClave = ejecutar({ ...variables, POSTGRES_PASSWORD: '' }, ['config', '--quiet']);
   assert.notEqual(sinClave.status, 0);
   assert.match(sinClave.stderr, /POSTGRES_PASSWORD/);
@@ -292,17 +307,18 @@ test('R3: Compose valida la variante Traefik con PostgreSQL privado, volumen y D
   assert.match(sinImagen.stderr, /APP_IMAGE/);
 });
 
-const pendienteEnsayo = 'Pendiente: despliega compose.traefik.yaml y compose.traefik.postgres.yaml en ensayo y repite con T008_ENSAYO=1, SITE_DOMAIN, APP_IMAGE y POSTGRES_PASSWORD.';
+const pendienteEnsayo = 'Pendiente: despliega compose.traefik.yaml y compose.traefik.postgres.yaml en ensayo y repite con T008_ENSAYO=1, SITE_DOMAIN, APP_IMAGE, POSTGRES_PASSWORD y POSTGRES_APP_PASSWORD.';
 const ensayo = { skip: process.env.T008_ENSAYO !== '1' ? pendienteEnsayo : (docker ? false : pendienteDocker) };
 
 test('R3 ensayo: aplicación conectada, PostgreSQL sin puertos en red privada, volumen persistente y migración desde la imagen', ensayo, t => {
   const variables = {
     SITE_DOMAIN: process.env.SITE_DOMAIN ?? '',
     APP_IMAGE: process.env.APP_IMAGE ?? '',
-    POSTGRES_PASSWORD: process.env.POSTGRES_PASSWORD ?? ''
+    POSTGRES_PASSWORD: process.env.POSTGRES_PASSWORD ?? '',
+    POSTGRES_APP_PASSWORD: process.env.POSTGRES_APP_PASSWORD ?? ''
   };
-  assert.ok(variables.SITE_DOMAIN && variables.APP_IMAGE && variables.POSTGRES_PASSWORD,
-    'La comprobación de ensayo necesita SITE_DOMAIN, APP_IMAGE y POSTGRES_PASSWORD.');
+  assert.ok(Object.values(variables).every(Boolean),
+    'La comprobación de ensayo necesita SITE_DOMAIN, APP_IMAGE y ambas claves.');
   const env = { ...process.env, ...variables };
   const revisar = resultado => {
     assert.ifError(resultado.error);
@@ -358,22 +374,33 @@ test('R3 ensayo: aplicación conectada, PostgreSQL sin puertos en red privada, v
   assert.ok(montajes.includes(`volume ${nombreVolumen} /var/lib/postgresql`));
   assert.equal(JSON.parse(dockerSalida(['volume', 'inspect', nombreVolumen]))[0].Driver, 'local');
 
-  const migracion = compose(['run', '--rm', '--no-deps', 'app', 'node', 'tools/migrar.mjs']);
+  const migracion = compose(['run', '--rm', '--no-deps', 'migrar']);
   assert.equal(migracion.error, undefined);
   assert.equal(migracion.status, 0, migracion.stderr);
   const lineaJson = migracion.stdout.split(/\r?\n/).map(linea => linea.trim())
     .filter(linea => linea.startsWith('{')).at(-1);
   assert.ok(lineaJson, 'La migración debe informar su resultado JSON.');
   const resultado = JSON.parse(lineaJson);
-  assert.ok(resultado.versiones.includes(1) && resultado.versiones.includes(2));
+  assert.deepEqual(resultado, { aplicadas: [], versiones: [1, 2] });
 
   const scriptApp = `import { createPool } from './app/db.mjs';
 const db = createPool();
-const r = await db.query("SELECT count(*)::int AS n FROM information_schema.tables WHERE table_schema='public' AND table_name IN ('cuentas','casas','responsables','consultas','citas','migraciones')");
-console.log(JSON.stringify(r.rows[0]));
-await db.close();`;
+try {
+  const { rows: [rol] } = await db.query('SELECT current_user AS nombre, rolsuper FROM pg_roles WHERE rolname = current_user');
+  const { rows } = await db.query("SELECT table_name FROM information_schema.tables WHERE table_schema='public' ORDER BY table_name");
+  const codigos = [];
+  for (const sql of ['CREATE TABLE public.t008_no_autorizada (id int)',
+    'ALTER TABLE public.cuentas ADD COLUMN t008_no_autorizada int', 'SELECT version FROM public.migraciones']) {
+    try {
+      await db.transaction(async q => { await q(sql); throw new Error('La operación no fue rechazada'); });
+    } catch (error) { codigos.push(error.code); }
+  }
+  console.log(JSON.stringify({ rol, tablas: rows.map(fila => fila.table_name), codigos }));
+} finally { await db.close(); }`;
   const tablasApp = JSON.parse(dockerSalida(['exec', idApp, 'node', '--input-type=module', '-e', scriptApp]));
-  assert.equal(tablasApp.n, 6);
+  assert.deepEqual(tablasApp, {
+    rol: { nombre: 'casa_app', rolsuper: false }, tablas: [...tablas].sort(), codigos: ['42501', '42501', '42501']
+  });
 
   const correo = `ensayo-${randomBytes(6).toString('hex')}@ejemplo.test`;
   const ejecutarSqlApp = sql => dockerSalida(['exec', idApp, 'node', '--input-type=module', '-e',
@@ -391,7 +418,7 @@ await db.close();`]);
   }));
   assert.equal(filaPersistida.n, 1, 'La cuenta ficticia debe persistir tras recrear PostgreSQL');
   ejecutarSqlApp({ text: 'DELETE FROM cuentas WHERE correo = $1', params: [correo] });
-  t.diagnostic(`Ensayo ${config.name}: app ${idApp.slice(0, 12)} y PostgreSQL ${idPostgres.slice(0, 12)} sanos · redes app ${redesApp.join(',')} y base ${redesPostgres.join(',')} · sin puertos publicados · volumen ${nombreVolumen} persistente · migración desde imagen ${resultado.versiones.join(',')}`);
+  t.diagnostic(`Ensayo ${config.name}: app ${idApp.slice(0, 12)} y PostgreSQL ${idPostgres.slice(0, 12)} sanos · redes app ${redesApp.join(',')} y base ${redesPostgres.join(',')} · sin puertos publicados · volumen ${nombreVolumen} persistente · migración desde imagen ${resultado.versiones.join(',')} · escritura como casa_app y tres operaciones de esquema o historial denegadas con 42501`);
 });
 
 test('app/db.mjs no abre conexiones al importarse y valida DATABASE_URL y los parámetros', () => {
@@ -915,6 +942,14 @@ test('el grupo de conexiones parametriza, revierte transacciones y se cierra ord
     const { rows: [ausenteSql] } = await db.query(
       'SELECT count(*)::int AS n FROM cuentas WHERE correo = $1', ['error-sql@ejemplo.test']);
     assert.equal(ausenteSql.n, 0);
+    await assert.rejects(() => db.transaction(async consulta => {
+      await consulta('INSERT INTO cuentas (correo) VALUES ($1)', ['error-capturado@ejemplo.test']);
+      await assert.rejects(() => consulta('SELECT * FROM tabla_inexistente_t008'), error => error.code === '42P01');
+      return 'éxito aparente';
+    }), /revirtió la transacción sin confirmarla/);
+    const { rows: [ausenteCapturada] } = await db.query(
+      'SELECT count(*)::int AS n FROM cuentas WHERE correo = $1', ['error-capturado@ejemplo.test']);
+    assert.equal(ausenteCapturada.n, 0);
     const { rows: [sigue] } = await db.query('SELECT 1 AS uno');
     assert.equal(sigue.uno, 1);
 

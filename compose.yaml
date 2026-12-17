@@ -1,15 +1,10 @@
 # Variante con Caddy como punto de entrada HTTPS. La base de datos vive en un contenedor
 # propio, con su volumen, dentro de la red interna «privada»: no publica puertos, no tiene
-# salida a Internet y solo la aplicación se conecta a ella. El proxy «web» no pertenece a
+# salida a Internet. El proxy «web» no pertenece a
 # esa red y no puede alcanzarla.
 #
-# Define en .env (fuera del repositorio): SITE_DOMAIN y POSTGRES_PASSWORD. Opcionalmente
-# POSTGRES_USER (casa) y POSTGRES_DB (casa_abierta). Compose forma con ellos DATABASE_URL
-# para la aplicación, de modo que la base y la aplicación no pueden discrepar. La clave se
-# incrusta en una dirección: usa solo letras, dígitos y - _ . ~ (por ejemplo
-# `openssl rand -hex 24`).
-#
-# Migraciones con la pila activa: docker compose run --rm app node tools/migrar.mjs
+# Define SITE_DOMAIN y ambas claves según .env.example. Al arrancar, migrar prepara
+# el esquema y el rol casa_app antes de iniciar la aplicación.
 services:
   app:
     build: .
@@ -19,7 +14,7 @@ services:
       SITE_ORIGIN: "https://${SITE_DOMAIN:?Define SITE_DOMAIN en .env}"
       CASA_CONFIG: "${CASA_CONFIG:-config/muestra.json}"
       TRUST_CADDY: "1"
-      DATABASE_URL: "postgresql://${POSTGRES_USER:-casa}:${POSTGRES_PASSWORD:?Define POSTGRES_PASSWORD en .env}@postgres:5432/${POSTGRES_DB:-casa_abierta}"
+      DATABASE_URL: "postgresql://casa_app:${POSTGRES_APP_PASSWORD:?Define POSTGRES_APP_PASSWORD en .env}@postgres:5432/${POSTGRES_DB:-casa_abierta}"
     volumes:
       - casa_data:/app/data
       - ./config:/app/config:ro
@@ -30,10 +25,21 @@ services:
       timeout: 5s
       retries: 3
     depends_on:
+      migrar:
+        condition: service_completed_successfully
+    networks:
+      - default
+      - privada
+  migrar:
+    build: .
+    command: ["node", "tools/migrar.mjs", "--configurar-app"]
+    environment:
+      DATABASE_URL: "postgresql://${POSTGRES_USER:-casa}:${POSTGRES_PASSWORD:?Define POSTGRES_PASSWORD en .env}@postgres:5432/${POSTGRES_DB:-casa_abierta}"
+      POSTGRES_APP_PASSWORD: "${POSTGRES_APP_PASSWORD:?Define POSTGRES_APP_PASSWORD en .env}"
+    depends_on:
       postgres:
         condition: service_healthy
     networks:
-      - default
       - privada
   postgres:
     image: postgres:18-alpine
