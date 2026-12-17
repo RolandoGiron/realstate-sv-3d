@@ -100,6 +100,8 @@ async function aplicar(client, migracion) {
 // La aplicación solo opera sobre las tablas de negocio. El historial y el esquema
 // pertenecen al rol que aplica las migraciones, también en volúmenes ya inicializados.
 async function configurarAplicacion(client, clave) {
+  const tablas = ['public.cuentas', 'public.responsables', 'public.casas', 'public.consultas', 'public.citas'];
+  const tablasSql = tablas.join(', ');
   await client.query('BEGIN');
   try {
     await client.query(`DO $$
@@ -118,9 +120,8 @@ async function configurarAplicacion(client, clave) {
         END IF;
       END $$`);
     await client.query('GRANT USAGE ON SCHEMA public TO casa_app');
-    await client.query(`GRANT SELECT, INSERT, UPDATE, DELETE
-      ON public.cuentas, public.responsables, public.casas, public.consultas, public.citas TO casa_app`);
-    await client.query('REVOKE ALL PRIVILEGES ON public.migraciones FROM casa_app');
+    await client.query(`REVOKE ALL PRIVILEGES ON ${tablasSql}, public.migraciones FROM casa_app`);
+    await client.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON ${tablasSql} TO casa_app`);
     await client.query(`DO $$
       BEGIN
         IF has_table_privilege('casa_app', 'public.migraciones',
@@ -129,6 +130,15 @@ async function configurarAplicacion(client, clave) {
           RAISE EXCEPTION 'El rol casa_app conserva permisos sobre el historial de migraciones';
         END IF;
       END $$`);
+    const { rows: permisosExcesivos } = await client.query(`SELECT tabla FROM unnest($1::text[]) AS tabla
+      WHERE has_table_privilege('casa_app', tabla,
+        'TRUNCATE, REFERENCES, TRIGGER, MAINTAIN, SELECT WITH GRANT OPTION, INSERT WITH GRANT OPTION,
+        UPDATE WITH GRANT OPTION, DELETE WITH GRANT OPTION')
+        OR has_any_column_privilege('casa_app', tabla,
+          'REFERENCES, SELECT WITH GRANT OPTION, INSERT WITH GRANT OPTION, UPDATE WITH GRANT OPTION')`, [tablas]);
+    if (permisosExcesivos.length) {
+      throw new Error('El rol casa_app conserva permisos adicionales sobre las tablas de negocio.');
+    }
     const { rows: [{ sentencia }] } = await client.query(
       "SELECT format('ALTER ROLE casa_app LOGIN PASSWORD %L', $1::text) AS sentencia", [clave]);
     try { await client.query(sentencia); }

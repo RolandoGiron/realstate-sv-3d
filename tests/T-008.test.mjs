@@ -377,9 +377,12 @@ test('R3 ensayo: aplicación conectada, PostgreSQL sin puertos en red privada, v
   const sqlPostgres = sql => dockerSalida(['exec', idPostgres, 'sh', '-c',
     'exec psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"', 'psql', sql]);
   const accesoHistorial = "SELECT has_table_privilege('casa_app', 'public.migraciones', 'SELECT')";
+  const accesoTruncate = "SELECT has_table_privilege('casa_app', 'public.citas', 'TRUNCATE')";
   assert.equal(sqlPostgres(accesoHistorial), 'f');
   sqlPostgres('GRANT SELECT ON public.migraciones TO casa_app');
+  sqlPostgres('GRANT TRUNCATE ON public.citas TO casa_app');
   assert.equal(sqlPostgres(accesoHistorial), 't');
+  assert.equal(sqlPostgres(accesoTruncate), 't');
   const migracion = compose(['run', '--rm', '--no-deps', 'migrar']);
   assert.equal(migracion.error, undefined);
   assert.equal(migracion.status, 0, migracion.stderr);
@@ -389,6 +392,7 @@ test('R3 ensayo: aplicación conectada, PostgreSQL sin puertos en red privada, v
   const resultado = JSON.parse(lineaJson);
   assert.deepEqual(resultado, { aplicadas: [], versiones: [1, 2] });
   assert.equal(sqlPostgres(accesoHistorial), 'f');
+  assert.equal(sqlPostgres(accesoTruncate), 'f');
 
   sqlPostgres('GRANT SELECT (version) ON public.migraciones TO PUBLIC');
   try {
@@ -400,6 +404,16 @@ test('R3 ensayo: aplicación conectada, PostgreSQL sin puertos en red privada, v
     sqlPostgres('REVOKE SELECT (version) ON public.migraciones FROM PUBLIC');
   }
 
+  sqlPostgres('GRANT TRUNCATE ON public.citas TO PUBLIC');
+  try {
+    const permisosHeredados = compose(['run', '--rm', '--no-deps', 'migrar']);
+    assert.ifError(permisosHeredados.error);
+    assert.equal(permisosHeredados.status, 1);
+    assert.match(permisosHeredados.stderr, /conserva permisos adicionales sobre las tablas de negocio/);
+  } finally {
+    sqlPostgres('REVOKE TRUNCATE ON public.citas FROM PUBLIC');
+  }
+
   const scriptApp = `import { createPool } from './app/db.mjs';
 const db = createPool();
 try {
@@ -407,7 +421,8 @@ try {
   const { rows } = await db.query("SELECT table_name FROM information_schema.tables WHERE table_schema='public' ORDER BY table_name");
   const codigos = [];
   for (const sql of ['CREATE TABLE public.t008_no_autorizada (id int)',
-    'ALTER TABLE public.cuentas ADD COLUMN t008_no_autorizada int', 'SELECT version FROM public.migraciones']) {
+    'ALTER TABLE public.cuentas ADD COLUMN t008_no_autorizada int', 'SELECT version FROM public.migraciones',
+    'TRUNCATE public.citas']) {
     try {
       await db.transaction(async q => { await q(sql); throw new Error('La operación no fue rechazada'); });
     } catch (error) { codigos.push(error.code); }
@@ -416,7 +431,7 @@ try {
 } finally { await db.close(); }`;
   const tablasApp = JSON.parse(dockerSalida(['exec', idApp, 'node', '--input-type=module', '-e', scriptApp]));
   assert.deepEqual(tablasApp, {
-    rol: { nombre: 'casa_app', rolsuper: false }, tablas: [...tablas].sort(), codigos: ['42501', '42501', '42501']
+    rol: { nombre: 'casa_app', rolsuper: false }, tablas: [...tablas].sort(), codigos: Array(4).fill('42501')
   });
 
   const correo = `ensayo-${randomBytes(6).toString('hex')}@ejemplo.test`;
@@ -435,7 +450,7 @@ await db.close();`]);
   }));
   assert.equal(filaPersistida.n, 1, 'La cuenta ficticia debe persistir tras recrear PostgreSQL');
   ejecutarSqlApp({ text: 'DELETE FROM cuentas WHERE correo = $1', params: [correo] });
-  t.diagnostic(`Ensayo ${config.name}: app ${idApp.slice(0, 12)} y PostgreSQL ${idPostgres.slice(0, 12)} sanos · redes app ${redesApp.join(',')} y base ${redesPostgres.join(',')} · sin puertos publicados · volumen ${nombreVolumen} persistente · migración desde imagen ${resultado.versiones.join(',')} · escritura como casa_app y tres operaciones de esquema o historial denegadas con 42501`);
+  t.diagnostic(`Ensayo ${config.name}: app ${idApp.slice(0, 12)} y PostgreSQL ${idPostgres.slice(0, 12)} sanos · redes app ${redesApp.join(',')} y base ${redesPostgres.join(',')} · sin puertos publicados · volumen ${nombreVolumen} persistente · migración desde imagen ${resultado.versiones.join(',')} · escritura como casa_app y CREATE, ALTER, lectura del historial y TRUNCATE denegados con 42501`);
 });
 
 test('app/db.mjs no abre conexiones al importarse y valida DATABASE_URL y los parámetros', () => {
