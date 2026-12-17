@@ -91,8 +91,22 @@ export function createPool(config = databaseUrl()) {
     return seguir(ejecutarTransaccion(trabajo));
   }
 
-  async function ejecutarTransaccion(trabajo) {
+  async function prestarConexion(descartar = false) {
     const client = await pool.connect();
+    const liberar = client.release.bind(client);
+    let errorConexion;
+    // pg-pool deja de escuchar errores mientras la conexión está prestada.
+    const registrarError = error => { errorConexion = error; };
+    client.on('error', registrarError);
+    client.release = error => {
+      client.removeListener('error', registrarError);
+      liberar(error || errorConexion || descartar);
+    };
+    return client;
+  }
+
+  async function ejecutarTransaccion(trabajo) {
+    const client = await prestarConexion();
     let sana = true;
     let fase = 'inicio';
     async function consulta(text, params = []) {
@@ -135,13 +149,9 @@ export function createPool(config = databaseUrl()) {
 
   function connect() {
     comprobarAbierto();
-    return seguir(pool.connect().then(client => {
-      // El migrador controla la sesión reservada. Al liberarla se descarta cualquier
-      // estado de sesión o transacción abierta antes de aceptar consultas del grupo.
-      const liberar = client.release.bind(client);
-      client.release = () => liberar(true);
-      return client;
-    }));
+    // El migrador controla la sesión reservada. Al liberarla se descarta cualquier
+    // estado de sesión o transacción abierta antes de aceptar consultas del grupo.
+    return seguir(prestarConexion(true));
   }
 
   return {

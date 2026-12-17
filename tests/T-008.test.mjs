@@ -1066,6 +1066,33 @@ test('el cierre espera las consultas, transacciones y conexiones pedidas antes d
   }, { max: 1 });
 });
 
+test('una desconexión durante una transacción o una reserva revierte la escritura y el pool se recupera', { skip: sinBase ? pendienteBase : false }, async () => {
+  await conEsquema(async ({ admin, db }) => {
+    await migrar(db);
+    async function interrumpir(consulta, correo) {
+      await insertarCuenta(consulta, correo);
+      const { rows: [{ pid }] } = await consulta('SELECT pg_backend_pid() AS pid');
+      const { rows: [{ terminada }] } = await admin.query('SELECT pg_terminate_backend($1, 5000) AS terminada', [pid]);
+      assert.equal(terminada, true);
+      // La conexión pierde su sesión mientras la aplicación está entre consultas.
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+
+    const errorConexion = /Connection terminated|terminating connection|not queryable/i;
+    await assert.rejects(() => db.transaction(q => interrumpir(q, 'transaccion-perdida@ejemplo.test')), errorConexion);
+    const reservada = await db.connect();
+    try {
+      await reservada.query('BEGIN');
+      await interrumpir(reservada.query.bind(reservada), 'reserva-perdida@ejemplo.test');
+      await assert.rejects(() => reservada.query('SELECT 1'), errorConexion);
+    } finally {
+      reservada.release();
+    }
+    await insertarCuenta(qDe(db), 'recuperada@ejemplo.test');
+    assert.deepEqual((await db.query('SELECT correo FROM cuentas')).rows, [{ correo: 'recuperada@ejemplo.test' }]);
+  }, { max: 1 });
+});
+
 test('databaseUrl exige una dirección PostgreSQL válida', () => {
   assert.throws(() => databaseUrl({}), /Falta DATABASE_URL/);
   assert.throws(() => databaseUrl({ DATABASE_URL: 'http://ejemplo.test' }), /postgresql/);
