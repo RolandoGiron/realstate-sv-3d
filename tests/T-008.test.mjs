@@ -394,7 +394,9 @@ test('R3 ensayo: HTTPS llega al contenedor recreado y la base privada conserva s
     dockerSalida(['inspect', idApp, '--format', '{{json .NetworkSettings.Networks}}'])));
   assert.deepEqual(redesPostgres, [nombreRed('privada')]);
   assert.deepEqual(redesApp.sort(), [nombreRed('default'), nombreRed('privada')].sort());
-  assert.equal(JSON.parse(dockerSalida(['network', 'inspect', nombreRed('privada')]))[0].Internal, true);
+  const [redPrivada] = JSON.parse(dockerSalida(['network', 'inspect', nombreRed('privada')]));
+  assert.equal(redPrivada.Internal, true);
+  assert.deepEqual(Object.keys(redPrivada.Containers ?? {}).sort(), [idApp, idPostgres].sort());
 
   const comparacionConexion = spawnSync(docker,
     ['exec', '-i', idApp, 'node', '--input-type=module', '-e', scriptConexion], {

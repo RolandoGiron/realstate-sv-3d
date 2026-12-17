@@ -203,10 +203,12 @@ function inspeccionarEnsayo(archivos) {
     assert.ok(Object.keys(config.services.app.networks).some(key => config.networks[key].name === destinoTraefik));
 
     const postgres = revisar(live(['ps', '-q', 'postgres']));
-    const [redesPostgres, puertosPostgres] = dockerInspect(['inspect', postgres, '--format',
-      '{{json .NetworkSettings.Networks}}\n{{json .HostConfig.PortBindings}}']).split('\n').map(linea => JSON.parse(linea));
-    assert.deepEqual(Object.keys(redesPostgres), [privada.name]);
-    assert.deepEqual(puertosPostgres ?? {}, {});
+    const [idPostgres, redesPostgres, puertosPostgres] = dockerInspect(['inspect', postgres, '--format',
+      '{{.Id}}\n{{json .NetworkSettings.Networks}}\n{{json .HostConfig.PortBindings}}']).split('\n');
+    assert.deepEqual(Object.keys(JSON.parse(redesPostgres)), [privada.name]);
+    assert.deepEqual(JSON.parse(puertosPostgres) ?? {}, {});
+    assert.deepEqual(Object.keys(redActiva.Containers ?? {}).sort(), [id, idPostgres].sort(),
+      'La red privada de PostgreSQL solo admite los contenedores activos app y postgres.');
   }
   assert.ok(isDeepStrictEqual(config.services.app.labels, baseConfig.services.app.labels),
     'El complemento versionado solo puede añadir la etiqueta de red prevista a Traefik.');
@@ -229,7 +231,8 @@ function inspeccionarEnsayo(archivos) {
   assert.equal(huella[0], 'app');
   assert.equal(huella[1], etiquetas['com.docker.compose.config-hash'],
     'La configuración completa debe coincidir con el despliegue activo antes de mutar.');
-  return { id, variables, live, imagen, idImagen, usuario, salud, files };
+  const redPrivada = esperados.includes(postgresFile) ? config.networks.privada.name : undefined;
+  return { id, variables, live, imagen, idImagen, usuario, salud, files, redPrivada };
 }
 
 async function verificarDestinoHTTPS(id, origen) {
@@ -372,17 +375,24 @@ test('ensayo: una redirección al backend correcto se rechaza como destino', enE
   assert.equal(solicitudes, 1);
 });
 
-test('ensayo: un volumen compartido o una red PostgreSQL abierta se rechazan antes de mutar', enEnsayo, async t => {
-  const { id, files } = inspeccionarEnsayo();
+test('ensayo: un volumen compartido, una red PostgreSQL abierta o un contenedor ajeno se rechazan antes de mutar', enEnsayo, async t => {
+  const { id, files, variables, redPrivada } = inspeccionarEnsayo();
   const antes = dockerInspect(['exec', id, 'ls', '-a', '/app/data']);
   const override = join(temp, 'montaje-compartido.yaml');
   writeFileSync(override, 'volumes:\n  casa_data:\n    driver_opts:\n      type: none\n      o: bind\n      device: /tmp/t007-datos-ajenos\n');
   await assert.rejects(() => verificarPersistencia(t, [...files, override]), /sin enlaces a datos compartidos/);
-  if (files.some(file => basename(file) === basename(postgresFile))) {
+  if (redPrivada) {
     const redAbierta = join(temp, 'postgres-red-abierta.yaml');
     writeFileSync(redAbierta, 'networks:\n  privada:\n    internal: false\n');
     await assert.rejects(() => verificarPersistencia(t, [...files, redAbierta]), /red privada de PostgreSQL debe conservar su configuración interna/);
-    t.diagnostic('Se rechazó internal: false aunque la red y el contenedor conservaran sus nombres.');
+    const ajeno = dockerInspect(['run', '--detach', '--rm', '--pull=never', '--network', redPrivada, '--label', 'traefik.enable=false',
+      '--entrypoint', 'node', variables.APP_IMAGE, '-e', 'setInterval(() => {}, 1000)']);
+    try {
+      await assert.rejects(() => verificarPersistencia(t), /solo admite los contenedores activos app y postgres/);
+    } finally {
+      dockerInspect(['rm', '-f', ajeno]);
+    }
+    t.diagnostic('Se rechazaron internal: false y un tercer contenedor unido a la red privada.');
   }
   assert.equal(dockerInspect(['ps', '--no-trunc', '-q', '--filter',
     'label=com.docker.compose.project=' + project, '--filter', 'label=com.docker.compose.service=app']), id);
