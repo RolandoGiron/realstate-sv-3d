@@ -82,8 +82,8 @@ function copiarMigraciones(destino, hastaVersion = null) {
   }
 }
 
-async function conEsquema(trabajo, { soloBaseline = false } = {}) {
-  const nombre = 't015_' + randomBytes(6).toString('hex');
+async function conEsquema(trabajo, { soloBaseline = false, muestra = false } = {}) {
+  const nombre = (muestra ? 'muestra_' : 't015_') + randomBytes(6).toString('hex');
   const admin = createPool(urlBase);
   const direccion = new URL(urlBase);
   direccion.searchParams.set('options', `-c search_path=${nombre},public`);
@@ -908,56 +908,111 @@ test('006 conserva consultas con responsables distintos sin publicar la casa', {
   }, { soloBaseline: true });
 });
 
-test('importar sin CREATE en ambos órdenes respeta el rechazo de la versión inicial', {
+for (const muestra of [false, true]) {
+  test(`importar ${muestra ? 'muestra' : 'piloto'} sin CREATE en ambos órdenes respeta el rechazo`, {
+    skip: sinBase ? pendiente : false
+  }, async t => {
+    const directorio = mkdtempSync(join(process.env.TEST_TMP || tmpdir(), 't015-permisos-'));
+    t.after(() => rmSync(directorio, { recursive: true, force: true }));
+    const original = await crearRespaldo(directorio, [], 'vacio');
+    const respaldo = muestra ? join(directorio, 'muestra.sqlite') : original;
+    if (muestra) copyFileSync(original, respaldo);
+    for (const soloBaseline of [true, false]) {
+      await conEsquema(async ({ nombre, db, completar, url }) => {
+        const cuenta = await insertarCuenta(db, nombre);
+        const responsableId = await insertarResponsable(db, cuenta);
+        const casa = await insertarCasa(db, cuenta, 'Casa con permisos mínimos');
+        if (soloBaseline) await db.transaction(q => prepararMarcasPiloto(q, nombre, muestra));
+        const rol = nombre + '_app';
+        await db.query(`CREATE ROLE ${rol} NOLOGIN`);
+        const destino = new URL(url);
+        destino.searchParams.set('options', `-c search_path=${nombre} -c role=${rol}`);
+        const app = createPool(destino.href);
+        try {
+          await db.query(`GRANT USAGE ON SCHEMA ${nombre} TO ${rol}`);
+          const conceder = () => db.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON
+            casas, responsables, importaciones_piloto, consultas, citas TO ${rol}`);
+          await conceder();
+          const concederAnuncios = () => db.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON
+            anuncios, versiones_anuncio TO ${rol}`);
+          if (!soloBaseline) await concederAnuncios();
+          const { rows: [permisos] } = await app.query(
+            "SELECT has_schema_privilege(current_user, $1, 'CREATE') AS crear", [nombre]);
+          assert.equal(permisos.crear, false);
+          const opciones = { muestra, respaldo, casaId: casa.id, responsableId, esquema: nombre };
+          await importarPiloto(app, opciones);
+          if (soloBaseline) {
+            await completar();
+            await concederAnuncios();
+          }
+          const publica = await obtenerCasaPublica(db, casa.id);
+          await db.query('UPDATE anuncios SET version_aprobada_id = NULL, disponible = false');
+          await db.query("UPDATE versiones_anuncio SET estado = 'rechazada', aprobada_en = NULL");
+          await importarPiloto(app, opciones);
+          const version = await db.query('SELECT estado FROM versiones_anuncio WHERE id = $1', [publica.versionId]);
+          assert.equal(version.rows[0].estado, 'rechazada');
+          const server = createApp(readSettings({ DATA_DIR: join(directorio, nombre) }), { cuentasPool: db });
+          t.after(() => server.emit('close'));
+          assert.equal((await peticion(server)(`/api/casas/${casa.id}`)).status, 404);
+        } finally {
+          await app.close();
+          await db.query(`DROP OWNED BY ${rol}`);
+          await db.query(`DROP ROLE ${rol}`);
+        }
+      }, { soloBaseline, muestra });
+    }
+  });
+}
+
+test('el piloto conserva sus consultas en la versión inicial aunque GET publique la segunda', {
   skip: sinBase ? pendiente : false
 }, async t => {
-  const directorio = mkdtempSync(join(process.env.TEST_TMP || tmpdir(), 't015-permisos-'));
+  const directorio = mkdtempSync(join(process.env.TEST_TMP || tmpdir(), 't015-historial-'));
   t.after(() => rmSync(directorio, { recursive: true, force: true }));
-  const respaldo = await crearRespaldo(directorio, [], 'vacio');
-  for (const soloBaseline of [true, false]) {
-    await conEsquema(async ({ nombre, db, completar }) => {
-      const cuenta = await insertarCuenta(db, nombre);
-      const responsableId = await insertarResponsable(db, cuenta);
-      const casa = await insertarCasa(db, cuenta, 'Casa con permisos mínimos');
-      if (soloBaseline) await db.transaction(q => prepararMarcasPiloto(q, nombre));
-      const rol = nombre + '_app';
-      await db.query(`CREATE ROLE ${rol} NOLOGIN`);
-      try {
-        await db.query(`GRANT USAGE ON SCHEMA ${nombre} TO ${rol}`);
-        const conceder = () => db.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON
-          casas, responsables, importaciones_piloto, consultas, citas TO ${rol}`);
-        await conceder();
-        const concederAnuncios = () => db.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON
-          anuncios, versiones_anuncio TO ${rol}`);
-        if (!soloBaseline) await concederAnuncios();
-        const app = {
-          transaction: trabajo => db.transaction(async q => {
-            await q(`SET LOCAL ROLE ${rol}`);
-            const { rows: [permisos] } = await q(
-              "SELECT has_schema_privilege(current_user, $1, 'CREATE') AS crear", [nombre]);
-            assert.equal(permisos.crear, false);
-            return trabajo(q);
-          })
-        };
-        const opciones = { respaldo, casaId: casa.id, responsableId, esquema: nombre };
-        await importarPiloto(app, opciones);
-        if (soloBaseline) {
-          await completar();
-          await concederAnuncios();
-        }
-        const publica = await obtenerCasaPublica(db, casa.id);
-        await db.query('UPDATE anuncios SET version_aprobada_id = NULL, disponible = false');
-        await db.query("UPDATE versiones_anuncio SET estado = 'rechazada', aprobada_en = NULL");
-        await importarPiloto(app, opciones);
-        const version = await db.query('SELECT estado FROM versiones_anuncio WHERE id = $1', [publica.versionId]);
-        assert.equal(version.rows[0].estado, 'rechazada');
-        const server = createApp(readSettings({ DATA_DIR: join(directorio, nombre) }), { cuentasPool: db });
-        t.after(() => server.emit('close'));
-        assert.equal((await peticion(server)(`/api/casas/${casa.id}`)).status, 404);
-      } finally {
-        await db.query(`DROP OWNED BY ${rol}`);
-        await db.query(`DROP ROLE ${rol}`);
-      }
-    }, { soloBaseline });
-  }
+  const respaldo = await crearRespaldo(directorio);
+  await conEsquema(async ({ nombre, db }) => {
+    const cuenta = await insertarCuenta(db, nombre);
+    const responsableId = await insertarResponsable(db, cuenta);
+    const casa = await insertarCasa(db, cuenta, 'Casa inicial');
+    const { rows: [segunda] } = await db.query(`
+      INSERT INTO versiones_anuncio (casa_id, cuenta_id, numero, estado, titulo, responsable_id, aprobada_en)
+      VALUES ($1, $2, 2, 'aprobada', 'Casa vigente', $3, now()) RETURNING id`,
+    [casa.id, cuenta, responsableId]);
+    await db.query('UPDATE anuncios SET version_aprobada_id = $1, disponible = true', [segunda.id]);
+    await importarPiloto(db, { respaldo, casaId: casa.id, responsableId, esquema: nombre });
+    const { rows } = await db.query(`
+      SELECT ve.numero FROM consultas co JOIN versiones_anuncio ve ON ve.id = co.version_id`);
+    assert.deepEqual(rows, [{ numero: 1 }, { numero: 1 }]);
+    const server = createApp(readSettings({ DATA_DIR: join(directorio, 'datos') }), { cuentasPool: db });
+    t.after(() => server.emit('close'));
+    const respuesta = await peticion(server)(`/api/casas/${casa.id}`);
+    assert.equal(respuesta.status, 200);
+    assert.equal((await respuesta.json()).titulo, 'Casa vigente');
+    assert.equal((await obtenerCasaPublica(db, casa.id)).versionId, segunda.id);
+  });
+});
+
+test('la muestra anterior a 006 puede crear su marca en el esquema de ensayo vacío', {
+  skip: sinBase ? pendiente : false
+}, async t => {
+  const directorio = mkdtempSync(join(process.env.TEST_TMP || tmpdir(), 't015-muestra-'));
+  t.after(() => rmSync(directorio, { recursive: true, force: true }));
+  const respaldo = join(directorio, 'muestra.sqlite');
+  copyFileSync(await crearRespaldo(directorio), respaldo);
+  await conEsquema(async ({ nombre, db, completar, url }) => {
+    const cuenta = await insertarCuenta(db, nombre);
+    const responsableId = await insertarResponsable(db, cuenta);
+    const casa = await insertarCasa(db, cuenta, 'Casa de muestra');
+    const propietario = createPool(url);
+    try {
+      const resultado = await importarPiloto(propietario, {
+        respaldo, casaId: casa.id, responsableId, esquema: nombre, muestra: true
+      });
+      assert.equal(resultado.importados, 2);
+    } finally {
+      await propietario.close();
+    }
+    await completar();
+    assert.equal((await obtenerCasaPublica(db, casa.id)).responsableId, responsableId);
+  }, { soloBaseline: true, muestra: true });
 });

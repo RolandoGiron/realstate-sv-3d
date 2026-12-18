@@ -104,8 +104,8 @@ function sameAppointment(actual, record, houseId, managerId) {
 
 // En esquemas anteriores a 006 el propietario puede preparar esta tabla una vez
 // y conceder SELECT, INSERT y UPDATE al importador sin darle CREATE en el esquema.
-export async function prepararMarcasPiloto(query, esquema) {
-  const prefix = quoteSchema(esquema, false) + '.';
+export async function prepararMarcasPiloto(query, esquema, muestra = false) {
+  const prefix = quoteSchema(esquema, muestra) + '.';
   await query(`CREATE TABLE IF NOT EXISTS ${prefix}importaciones_piloto (
     casa_id uuid PRIMARY KEY,
     cuenta_id uuid NOT NULL,
@@ -150,7 +150,7 @@ export async function importarPiloto(db, {
         'SELECT to_regclass($1) AS marcas, to_regclass($2) AS versiones',
         [prefix + 'importaciones_piloto', prefix + 'versiones_anuncio']
       );
-      if (!tablas.marcas) await prepararMarcasPiloto(query, esquema);
+      if (!tablas.marcas) await prepararMarcasPiloto(query, esquema, muestra);
       await query(`INSERT INTO ${prefix}importaciones_piloto (casa_id, cuenta_id, responsable_id)
         VALUES ($1::uuid, $2::uuid, $3::uuid)
         ON CONFLICT (casa_id) DO UPDATE
@@ -159,6 +159,7 @@ export async function importarPiloto(db, {
 
       // Sobre el esquema ampliado por T-015, la ficha importada conserva su versión inicial
       // enlazada al responsable indicado en la importación y queda autorizada como publicada.
+      let versionInicial;
       if (tablas.versiones) {
         const { rows: anuncios } = await query(
           `SELECT version_aprobada_id::text AS version_aprobada_id
@@ -170,6 +171,7 @@ export async function importarPiloto(db, {
            WHERE casa_id = $1::uuid AND numero = 1 FOR UPDATE`, [casa]);
         if (!iniciales.length) throw new Error('La casa no tiene versión inicial en el esquema ampliado.');
         const inicial = iniciales[0];
+        versionInicial = inicial.id;
         if (!anuncios[0].version_aprobada_id && inicial.estado === 'borrador') {
           await query(
             `UPDATE ${prefix}versiones_anuncio
@@ -217,12 +219,13 @@ export async function importarPiloto(db, {
       for (const record of pendientes) {
         await query(`INSERT INTO ${prefix}consultas
           (id, solicitud, casa_id, responsable_id, huella, tipo, nombre, correo, movil,
-           consentimiento, aviso, fuente, medio, campana, contenido, creado_en)
+           consentimiento, aviso, fuente, medio, campana, contenido, creado_en${versionInicial ? ', version_id' : ''})
           VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7, $8, $9,
-            $10, $11, $12, $13, $14, $15, $16::timestamptz)`,
+            $10, $11, $12, $13, $14, $15, $16::timestamptz${versionInicial ? ', $17::uuid' : ''})`,
         [record.referencia, record.solicitud, casa, responsable, record.huella, record.tipo,
           record.nombre, record.correo, record.movil, record.consentimiento, record.aviso,
-          record.fuente, record.medio, record.campana, record.contenido, record.creado]);
+          record.fuente, record.medio, record.campana, record.contenido, record.creado,
+          ...(versionInicial ? [versionInicial] : [])]);
         if (record.tipo === 'visita') {
           await query(`INSERT INTO ${prefix}citas
             (consulta_id, casa_id, responsable_id, inicio, fin, estado, cancelada_en, creado_en)
