@@ -44,6 +44,7 @@ ALTER TABLE consultas
 -- La cuenta de una consulta siempre se obtiene de su casa al insertar o cambiar referencias.
 CREATE FUNCTION consulta_cuenta_desde_casa() RETURNS trigger
 LANGUAGE plpgsql
+SET search_path FROM CURRENT
 AS $$
 BEGIN
   SELECT ca.cuenta_id INTO NEW.cuenta_id

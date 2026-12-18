@@ -605,6 +605,30 @@ test('el historial y el archivo siguiente siguen en el esquema original tras SET
         table_schema: a.nombre, table_name
       })));
       assert.deepEqual((await migrar(a.db, { directorio })).aplicadas, []);
+
+      // La función conserva el esquema capturado al aplicar 002 aunque una conexión
+      // posterior cambie su search_path a otro esquema con las mismas tablas.
+      const { rows: [cuenta] } = await a.admin.query(
+        `INSERT INTO ${a.nombre}.cuentas (correo) VALUES ($1) RETURNING id`,
+        [`esquema-${randomUUID()}@ejemplo.test`]);
+      const { rows: [responsable] } = await a.admin.query(
+        `INSERT INTO ${a.nombre}.responsables (cuenta_id, nombre) VALUES ($1, $2) RETURNING id`,
+        [cuenta.id, 'Responsable de esquema']);
+      const { rows: [casa] } = await a.admin.query(
+        `INSERT INTO ${a.nombre}.casas (cuenta_id, titulo) VALUES ($1, $2) RETURNING id`,
+        [cuenta.id, 'Casa de esquema']);
+      const consultaId = randomUUID();
+      await a.db.transaction(async query => {
+        await query(`SET LOCAL search_path = ${b.nombre}, public`);
+        await query(`INSERT INTO ${a.nombre}.consultas
+          (id, solicitud, casa_id, responsable_id, huella, tipo, nombre, correo, movil, consentimiento, aviso)
+          VALUES ($1, $2, $3, $4, $5, 'contacto', 'Persona de prueba', 'persona@ejemplo.test',
+            '+50370000000', 'Consentimiento de prueba', 'v1')`,
+        [consultaId, randomUUID(), casa.id, responsable.id, 'a'.repeat(64)]);
+      });
+      const { rows: [consulta] } = await a.admin.query(
+        `SELECT cuenta_id FROM ${a.nombre}.consultas WHERE id = $1`, [consultaId]);
+      assert.equal(consulta.cuenta_id, cuenta.id);
     });
   });
 });
