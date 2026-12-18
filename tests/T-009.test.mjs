@@ -6,7 +6,7 @@ import { mkdirSync, rmSync, copyFileSync, mkdtempSync, statSync, writeFileSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { createPool } from '../app/db.mjs';
+import { createPool, esPoolEnsayo } from '../app/db.mjs';
 import { readSettings } from '../app/config.mjs';
 import { availableSlots } from '../app/agenda.mjs';
 import { openRecords } from '../app/registro.mjs';
@@ -44,6 +44,22 @@ const records = [
   }
 ];
 const campos = Object.keys(records[0]);
+
+test('rechaza parámetros PostgreSQL repetidos al autorizar el destino de la muestra', async t => {
+  const original = process.env.TEST_DATABASE_URL;
+  const autorizada = new URL('postgresql://ensayo:clave@localhost:5432/casa?host=ensayo&host=otro');
+  process.env.TEST_DATABASE_URL = autorizada.href;
+  const desviada = new URL('postgresql://ensayo:clave@localhost:5432/casa?host=otro&host=ensayo');
+  const pool = createPool(desviada.href);
+  try {
+    assert.equal(esPoolEnsayo(pool), false);
+  } finally {
+    await pool.close();
+    if (original === undefined) delete process.env.TEST_DATABASE_URL;
+    else process.env.TEST_DATABASE_URL = original;
+  }
+});
+
 function crearRespaldo(directorio, filas = records, nombre = 'casa.sqlite') {
   mkdirSync(directorio, { recursive: true });
   const db = openRecords({ dir: directorio, house: { demostracion: nombre === 'muestra.sqlite' } });

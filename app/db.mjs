@@ -12,6 +12,17 @@ function mismaBase(actual, esperada) {
   try {
     const a = new URL(actual);
     const e = new URL(esperada);
+    const parametrosUnicos = url => {
+      const vistos = new Set();
+      for (const [key] of url.searchParams) {
+        if (vistos.has(key)) return false;
+        vistos.add(key);
+      }
+      return true;
+    };
+    // pg interpreta algunos parámetros repetidos usando un solo valor. Rechazarlos
+    // evita que la comparación ordenada autorice un destino efectivo distinto.
+    if (!parametrosUnicos(a) || !parametrosUnicos(e)) return false;
     const params = url => JSON.stringify([...url.searchParams]
       .filter(([key]) => key !== 'options')
       .sort(([keyA, valueA], [keyB, valueB]) => keyA.localeCompare(keyB) || valueA.localeCompare(valueB)));
