@@ -151,11 +151,17 @@ export async function importarPiloto(db, {
         [prefix + 'importaciones_piloto', prefix + 'versiones_anuncio']
       );
       if (!tablas.marcas) await prepararMarcasPiloto(query, esquema, muestra);
-      await query(`INSERT INTO ${prefix}importaciones_piloto (casa_id, cuenta_id, responsable_id)
+      const marca = await query(`INSERT INTO ${prefix}importaciones_piloto AS previa (casa_id, cuenta_id, responsable_id)
         VALUES ($1::uuid, $2::uuid, $3::uuid)
         ON CONFLICT (casa_id) DO UPDATE
-        SET responsable_id = EXCLUDED.responsable_id, importada_en = now()`,
+        SET importada_en = now()
+        WHERE previa.responsable_id = EXCLUDED.responsable_id
+        RETURNING casa_id`,
       [casa, casas[0].cuenta_id, responsable]);
+
+      if (!marca.rows.length) {
+        throw new ImportConflict('La importación anterior y la actual tienen responsables incompatibles.');
+      }
 
       // Sobre el esquema ampliado por T-015, la ficha importada conserva su versión inicial
       // enlazada al responsable indicado en la importación y queda autorizada como publicada.

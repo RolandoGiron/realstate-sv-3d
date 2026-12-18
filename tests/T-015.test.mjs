@@ -721,6 +721,16 @@ test('la importación con respaldo vacío registra la ficha importada en ambos �
   const directorio = mkdtempSync(join(process.env.TEST_TMP || tmpdir(), 't015-vacio-'));
   t.after(() => rmSync(directorio, { recursive: true, force: true }));
   const respaldo = await crearRespaldo(directorio, [], 'vacio');
+  async function comprobarConflicto(db, nombre, casa, responsablePrimero) {
+    const marcaAntes = await db.query('SELECT * FROM importaciones_piloto');
+    const antes = await db.query("SELECT to_regclass('versiones_anuncio') AS tabla");
+    const publicada = antes.rows[0].tabla ? await obtenerCasaPublica(db, casa.id) : null;
+    await assert.rejects(importarPiloto(db, {
+      respaldo, casaId: casa.id, responsableId: responsablePrimero, esquema: nombre
+    }), /responsables incompatibles/);
+    assert.deepEqual((await db.query('SELECT * FROM importaciones_piloto')).rows, marcaAntes.rows);
+    if (publicada) assert.deepEqual(await obtenerCasaPublica(db, casa.id), publicada);
+  }
   const sinRegistros = {
     leidos: 0, importados: 0, existentes: 0, estados: { pendiente: 0, reservada: 0, cancelada: 0 }
   };
@@ -736,6 +746,7 @@ test('la importación con respaldo vacío registra la ficha importada en ambos �
       respaldo, casaId: casa.id, responsableId: responsable, esquema: nombre
     });
     assert.deepEqual(importada, sinRegistros);
+    await comprobarConflicto(db, nombre, casa, responsablePrimero);
     const { rows: [marca] } = await db.query(
       `SELECT casa_id::text, cuenta_id::text, responsable_id::text
        FROM importaciones_piloto WHERE casa_id = $1`, [casa.id]
@@ -775,6 +786,7 @@ test('la importación con respaldo vacío registra la ficha importada en ambos �
       respaldo, casaId: casa.id, responsableId: responsable, esquema: nombre
     });
     assert.deepEqual(importada, sinRegistros);
+    await comprobarConflicto(db, nombre, casa, responsablePrimero);
     const { rows: [marca] } = await db.query(
       `SELECT casa_id::text, cuenta_id::text, responsable_id::text
        FROM importaciones_piloto WHERE casa_id = $1`, [casa.id]
