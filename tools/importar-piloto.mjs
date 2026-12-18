@@ -102,6 +102,22 @@ function sameAppointment(actual, record, houseId, managerId) {
     && Number(actual.creado_ms) === record.creadoMs;
 }
 
+// En esquemas anteriores a 006 el propietario puede preparar esta tabla una vez
+// y conceder SELECT, INSERT y UPDATE al importador sin darle CREATE en el esquema.
+export async function prepararMarcasPiloto(query, esquema) {
+  const prefix = quoteSchema(esquema, false) + '.';
+  await query(`CREATE TABLE IF NOT EXISTS ${prefix}importaciones_piloto (
+    casa_id uuid PRIMARY KEY,
+    cuenta_id uuid NOT NULL,
+    responsable_id uuid NOT NULL,
+    importada_en timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT importacion_casa_cuenta FOREIGN KEY (casa_id, cuenta_id)
+      REFERENCES ${prefix}casas(id, cuenta_id) ON DELETE RESTRICT ON UPDATE RESTRICT,
+    CONSTRAINT importacion_responsable_cuenta FOREIGN KEY (responsable_id, cuenta_id)
+      REFERENCES ${prefix}responsables(id, cuenta_id) ON DELETE RESTRICT ON UPDATE RESTRICT
+  )`);
+}
+
 export async function importarPiloto(db, {
   respaldo, casaId, responsableId, esquema = 'public', muestra = false
 }) {
@@ -130,16 +146,11 @@ export async function importarPiloto(db, {
       // Registra explícitamente la importación de la ficha aunque el respaldo tenga cero
       // registros. La tabla se crea aquí si T-015 aún no se ha aplicado; la migración 006
       // usa la misma definición y conserva el registro para aprobar la ficha importada.
-      await query(`CREATE TABLE IF NOT EXISTS ${prefix}importaciones_piloto (
-        casa_id uuid PRIMARY KEY,
-        cuenta_id uuid NOT NULL,
-        responsable_id uuid NOT NULL,
-        importada_en timestamptz NOT NULL DEFAULT now(),
-        CONSTRAINT importacion_casa_cuenta FOREIGN KEY (casa_id, cuenta_id)
-          REFERENCES ${prefix}casas(id, cuenta_id) ON DELETE RESTRICT ON UPDATE RESTRICT,
-        CONSTRAINT importacion_responsable_cuenta FOREIGN KEY (responsable_id, cuenta_id)
-          REFERENCES ${prefix}responsables(id, cuenta_id) ON DELETE RESTRICT ON UPDATE RESTRICT
-      )`);
+      const { rows: [tablas] } = await query(
+        'SELECT to_regclass($1) AS marcas, to_regclass($2) AS versiones',
+        [prefix + 'importaciones_piloto', prefix + 'versiones_anuncio']
+      );
+      if (!tablas.marcas) await prepararMarcasPiloto(query, esquema);
       await query(`INSERT INTO ${prefix}importaciones_piloto (casa_id, cuenta_id, responsable_id)
         VALUES ($1::uuid, $2::uuid, $3::uuid)
         ON CONFLICT (casa_id) DO UPDATE
@@ -148,22 +159,18 @@ export async function importarPiloto(db, {
 
       // Sobre el esquema ampliado por T-015, la ficha importada conserva su versión inicial
       // enlazada al responsable indicado en la importación y queda autorizada como publicada.
-      const { rows: [estructura] } = await query(
-        `SELECT to_regclass($1) IS NOT NULL AS versiones`,
-        [`${prefix}versiones_anuncio`]
-      );
-      if (estructura.versiones) {
+      if (tablas.versiones) {
         const { rows: anuncios } = await query(
           `SELECT version_aprobada_id::text AS version_aprobada_id
-           FROM ${prefix}anuncios WHERE casa_id = $1::uuid`, [casa]);
+           FROM ${prefix}anuncios WHERE casa_id = $1::uuid FOR UPDATE`, [casa]);
         if (!anuncios.length) throw new Error('La casa no tiene anuncio en el esquema ampliado.');
         const { rows: iniciales } = await query(
           `SELECT id::text, estado
            FROM ${prefix}versiones_anuncio
-           WHERE casa_id = $1::uuid AND numero = 1`, [casa]);
+           WHERE casa_id = $1::uuid AND numero = 1 FOR UPDATE`, [casa]);
         if (!iniciales.length) throw new Error('La casa no tiene versión inicial en el esquema ampliado.');
         const inicial = iniciales[0];
-        if (!anuncios[0].version_aprobada_id && ['borrador', 'rechazada'].includes(inicial.estado)) {
+        if (!anuncios[0].version_aprobada_id && inicial.estado === 'borrador') {
           await query(
             `UPDATE ${prefix}versiones_anuncio
              SET responsable_id = $1::uuid, estado = 'aprobada', aprobada_en = now(), actualizado_en = now()
@@ -172,11 +179,6 @@ export async function importarPiloto(db, {
             `UPDATE ${prefix}anuncios
              SET version_aprobada_id = $1::uuid, disponible = true, actualizado_en = now()
              WHERE casa_id = $2::uuid`, [inicial.id, casa]);
-        } else {
-          await query(
-            `UPDATE ${prefix}versiones_anuncio
-             SET responsable_id = $1::uuid, actualizado_en = now()
-             WHERE id = $2::uuid`, [responsable, inicial.id]);
         }
       }
 

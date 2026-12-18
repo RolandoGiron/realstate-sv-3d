@@ -162,7 +162,8 @@ LANGUAGE plpgsql
 SET search_path FROM CURRENT
 AS $$
 BEGIN
-  IF NEW.alias IS DISTINCT FROM OLD.alias THEN
+  IF TG_OP = 'DELETE' OR NEW.casa_id IS DISTINCT FROM OLD.casa_id
+     OR NEW.alias IS DISTINCT FROM OLD.alias THEN
     RAISE EXCEPTION USING
       ERRCODE = 'check_violation',
       CONSTRAINT = 'anuncio_alias_estable',
@@ -173,7 +174,7 @@ END
 $$;
 
 CREATE TRIGGER anuncio_alias_estable
-BEFORE UPDATE OF alias ON anuncios
+BEFORE DELETE OR UPDATE OF alias, casa_id ON anuncios
 FOR EACH ROW EXECUTE FUNCTION anuncio_alias_estable();
 
 -- Si una consulta no indica versión, se vincula a la versión publicada de su casa o, si

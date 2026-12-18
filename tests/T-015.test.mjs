@@ -20,7 +20,7 @@ import {
   vistaPublicaCasa
 } from '../app/propiedades.mjs';
 import { createApp } from '../server.mjs';
-import { importarPiloto } from '../tools/importar-piloto.mjs';
+import { importarPiloto, prepararMarcasPiloto } from '../tools/importar-piloto.mjs';
 import { migrar } from '../tools/migrar.mjs';
 
 // T-015 usa PostgreSQL de ensayo con TEST_DATABASE_URL y un esquema desechable por prueba.
@@ -271,11 +271,15 @@ test('cada casa enlaza a su anunciante, mantiene identificador y alias único, y
     );
     assert.equal(aliasTrasCambio, aliasA1, 'El alias estable no debe cambiar con un UPDATE');
 
+    await assert.rejects(db.query('DELETE FROM anuncios WHERE casa_id = $1', [casaB.id]),
+      { code: '23514', constraint: 'anuncio_alias_estable' });
+    await assert.rejects(db.query('UPDATE anuncios SET casa_id = $1 WHERE casa_id = $2',
+      [casaA1.id, casaB.id]), { code: '23514', constraint: 'anuncio_alias_estable' });
+
     // El constraint de unicidad sigue rechazando un alias repetido al insertar.
     await assert.rejects(() => db.transaction(async q => {
-      await q('DELETE FROM anuncios WHERE casa_id = $1', [casaB.id]);
       await q('INSERT INTO anuncios (casa_id, cuenta_id, alias) VALUES ($1, $2, $3)',
-        [casaB.id, casaB.cuenta_id, aliasA1]);
+        [randomUUID(), casaB.cuenta_id, aliasA1]);
     }), error => {
       assert.equal(error.code, '23505');
       return true;
@@ -902,4 +906,58 @@ test('006 conserva consultas con responsables distintos sin publicar la casa', {
       WHERE ve.casa_id = $1 AND ve.estado = 'borrador'`, [casa.id]);
     assert.equal(consultas.rowCount, 2);
   }, { soloBaseline: true });
+});
+
+test('importar sin CREATE en ambos órdenes respeta el rechazo de la versión inicial', {
+  skip: sinBase ? pendiente : false
+}, async t => {
+  const directorio = mkdtempSync(join(process.env.TEST_TMP || tmpdir(), 't015-permisos-'));
+  t.after(() => rmSync(directorio, { recursive: true, force: true }));
+  const respaldo = await crearRespaldo(directorio, [], 'vacio');
+  for (const soloBaseline of [true, false]) {
+    await conEsquema(async ({ nombre, db, completar }) => {
+      const cuenta = await insertarCuenta(db, nombre);
+      const responsableId = await insertarResponsable(db, cuenta);
+      const casa = await insertarCasa(db, cuenta, 'Casa con permisos mínimos');
+      if (soloBaseline) await db.transaction(q => prepararMarcasPiloto(q, nombre));
+      const rol = nombre + '_app';
+      await db.query(`CREATE ROLE ${rol} NOLOGIN`);
+      try {
+        await db.query(`GRANT USAGE ON SCHEMA ${nombre} TO ${rol}`);
+        const conceder = () => db.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON
+          casas, responsables, importaciones_piloto, consultas, citas TO ${rol}`);
+        await conceder();
+        const concederAnuncios = () => db.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON
+          anuncios, versiones_anuncio TO ${rol}`);
+        if (!soloBaseline) await concederAnuncios();
+        const app = {
+          transaction: trabajo => db.transaction(async q => {
+            await q(`SET LOCAL ROLE ${rol}`);
+            const { rows: [permisos] } = await q(
+              "SELECT has_schema_privilege(current_user, $1, 'CREATE') AS crear", [nombre]);
+            assert.equal(permisos.crear, false);
+            return trabajo(q);
+          })
+        };
+        const opciones = { respaldo, casaId: casa.id, responsableId, esquema: nombre };
+        await importarPiloto(app, opciones);
+        if (soloBaseline) {
+          await completar();
+          await concederAnuncios();
+        }
+        const publica = await obtenerCasaPublica(db, casa.id);
+        await db.query('UPDATE anuncios SET version_aprobada_id = NULL, disponible = false');
+        await db.query("UPDATE versiones_anuncio SET estado = 'rechazada', aprobada_en = NULL");
+        await importarPiloto(app, opciones);
+        const version = await db.query('SELECT estado FROM versiones_anuncio WHERE id = $1', [publica.versionId]);
+        assert.equal(version.rows[0].estado, 'rechazada');
+        const server = createApp(readSettings({ DATA_DIR: join(directorio, nombre) }), { cuentasPool: db });
+        t.after(() => server.emit('close'));
+        assert.equal((await peticion(server)(`/api/casas/${casa.id}`)).status, 404);
+      } finally {
+        await db.query(`DROP OWNED BY ${rol}`);
+        await db.query(`DROP ROLE ${rol}`);
+      }
+    }, { soloBaseline });
+  }
 });
