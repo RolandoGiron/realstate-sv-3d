@@ -57,26 +57,42 @@ CREATE INDEX anuncios_por_cuenta ON anuncios(cuenta_id);
 CREATE INDEX anuncios_version_aprobada ON anuncios(version_aprobada_id);
 CREATE INDEX anuncios_version_pendiente ON anuncios(version_pendiente_id);
 
--- Las casas ya importadas por T-009 reciben su anuncio, alias estable y versión inicial
--- aprobada. Conservan sus identificadores y el responsable asignado de su cuenta.
+-- Toda casa existente recibe su anuncio con el alias derivado de su identificador estable.
+-- Solo la ficha importada autorizada (la que tiene consultas del piloto) se vincula a una
+-- versión inicial aprobada y disponible; las demás casas preexistentes conservan un
+-- borrador privado. Cuando hay consultas importadas, el responsable inicial es el de esas
+-- consultas, no el primer responsable de la cuenta.
 INSERT INTO anuncios (casa_id, cuenta_id, alias)
 SELECT ca.id, ca.cuenta_id, 'casa-' || replace(ca.id::text, '-', '')
 FROM casas ca;
 
 INSERT INTO versiones_anuncio
   (casa_id, cuenta_id, numero, estado, titulo, descripcion, responsable_id, aprobada_en)
-SELECT ca.id, ca.cuenta_id, 1, 'aprobada', ca.titulo, '',
-  (SELECT re.id FROM responsables re
-   WHERE re.cuenta_id = ca.cuenta_id
-   ORDER BY re.creado_en, re.id
-   LIMIT 1),
-  now()
-FROM casas ca;
+SELECT ca.id, ca.cuenta_id, 1,
+  CASE WHEN importada.responsable_id IS NULL THEN 'borrador' ELSE 'aprobada' END,
+  ca.titulo, '',
+  COALESCE(importada.responsable_id, primer_responsable.id),
+  CASE WHEN importada.responsable_id IS NULL THEN NULL ELSE now() END
+FROM casas ca
+LEFT JOIN LATERAL (
+  SELECT co.responsable_id
+  FROM consultas co
+  WHERE co.casa_id = ca.id
+  ORDER BY co.creado_en, co.id
+  LIMIT 1
+) importada ON true
+LEFT JOIN LATERAL (
+  SELECT re.id
+  FROM responsables re
+  WHERE re.cuenta_id = ca.cuenta_id
+  ORDER BY re.creado_en, re.id
+  LIMIT 1
+) primer_responsable ON true;
 
 UPDATE anuncios an
 SET version_aprobada_id = ve.id, disponible = true
 FROM versiones_anuncio ve
-WHERE ve.casa_id = an.casa_id AND ve.numero = 1;
+WHERE ve.casa_id = an.casa_id AND ve.numero = 1 AND ve.estado = 'aprobada';
 
 -- La consulta de interesados guarda la casa y la versión concreta que observó. La clave
 -- compuesta impide que una consulta de una casa referencie una versión de otra.
@@ -117,6 +133,26 @@ $$;
 CREATE TRIGGER casa_anuncio_inicial
 AFTER INSERT ON casas
 FOR EACH ROW EXECUTE FUNCTION casa_anuncio_inicial();
+
+-- El alias público es una dirección estable: no puede cambiar después de asignarse.
+CREATE FUNCTION anuncio_alias_estable() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path FROM CURRENT
+AS $$
+BEGIN
+  IF NEW.alias IS DISTINCT FROM OLD.alias THEN
+    RAISE EXCEPTION USING
+      ERRCODE = 'check_violation',
+      CONSTRAINT = 'anuncio_alias_estable',
+      MESSAGE = 'El alias público del anuncio es estable y no se puede modificar.';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+CREATE TRIGGER anuncio_alias_estable
+BEFORE UPDATE OF alias ON anuncios
+FOR EACH ROW EXECUTE FUNCTION anuncio_alias_estable();
 
 -- Si una consulta no indica versión, se vincula a la versión publicada de su casa o, si
 -- aún no existe, a su versión inicial. Si la indica, la clave compuesta valida la casa.

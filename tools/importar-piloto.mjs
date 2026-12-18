@@ -127,6 +127,40 @@ export async function importarPiloto(db, {
         throw new Error('La casa y el responsable deben existir y pertenecer a la misma cuenta.');
       }
 
+      // Sobre el esquema ampliado por T-015, la ficha importada conserva su versión inicial
+      // enlazada al responsable indicado en la importación y queda autorizada como publicada.
+      const { rows: [estructura] } = await query(
+        `SELECT to_regclass($1) IS NOT NULL AS versiones`,
+        [`${prefix}versiones_anuncio`]
+      );
+      if (estructura.versiones) {
+        const { rows: anuncios } = await query(
+          `SELECT version_aprobada_id::text AS version_aprobada_id
+           FROM ${prefix}anuncios WHERE casa_id = $1::uuid`, [casa]);
+        if (!anuncios.length) throw new Error('La casa no tiene anuncio en el esquema ampliado.');
+        const { rows: iniciales } = await query(
+          `SELECT id::text, estado
+           FROM ${prefix}versiones_anuncio
+           WHERE casa_id = $1::uuid AND numero = 1`, [casa]);
+        if (!iniciales.length) throw new Error('La casa no tiene versión inicial en el esquema ampliado.');
+        const inicial = iniciales[0];
+        if (!anuncios[0].version_aprobada_id && ['borrador', 'rechazada'].includes(inicial.estado)) {
+          await query(
+            `UPDATE ${prefix}versiones_anuncio
+             SET responsable_id = $1::uuid, estado = 'aprobada', aprobada_en = now(), actualizado_en = now()
+             WHERE id = $2::uuid`, [responsable, inicial.id]);
+          await query(
+            `UPDATE ${prefix}anuncios
+             SET version_aprobada_id = $1::uuid, disponible = true, actualizado_en = now()
+             WHERE casa_id = $2::uuid`, [inicial.id, casa]);
+        } else {
+          await query(
+            `UPDATE ${prefix}versiones_anuncio
+             SET responsable_id = $1::uuid, actualizado_en = now()
+             WHERE id = $2::uuid`, [responsable, inicial.id]);
+        }
+      }
+
       const pendientes = [];
       let existentes = 0;
       for (const record of records) {

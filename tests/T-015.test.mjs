@@ -214,8 +214,23 @@ test('cada casa enlaza a su anunciante, mantiene identificador y alias único, y
       'SELECT alias FROM anuncios WHERE casa_id = $1', [casaA2.id]
     );
     await assert.rejects(() => db.query(
-      'UPDATE anuncios SET alias = $1 WHERE casa_id = $2', [aliasA2, casaA1.id]
+      'UPDATE anuncios SET alias = $1 WHERE casa_id = $2', ['alias-publico-libre-t015', casaA1.id]
     ), error => {
+      assert.equal(error.code, '23514');
+      assert.equal(error.constraint, 'anuncio_alias_estable');
+      return true;
+    });
+    const { rows: [{ alias: aliasTrasCambio }] } = await db.query(
+      'SELECT alias FROM anuncios WHERE casa_id = $1', [casaA1.id]
+    );
+    assert.equal(aliasTrasCambio, aliasA1, 'El alias estable no debe cambiar con un UPDATE');
+
+    // El constraint de unicidad sigue rechazando un alias repetido al insertar.
+    await assert.rejects(() => db.transaction(async q => {
+      await q('DELETE FROM anuncios WHERE casa_id = $1', [casaB.id]);
+      await q('INSERT INTO anuncios (casa_id, cuenta_id, alias) VALUES ($1, $2, $3)',
+        [casaB.id, casaB.cuenta_id, aliasA1]);
+    }), error => {
       assert.equal(error.code, '23505');
       return true;
     });
@@ -223,8 +238,10 @@ test('cada casa enlaza a su anunciante, mantiene identificador y alias único, y
       'SELECT casa_id::text, alias FROM anuncios ORDER BY casa_id'
     );
     assert.equal(despues.find(fila => fila.casa_id === casaA1.id).alias, aliasA1);
+    assert.equal(despues.find(fila => fila.casa_id === casaB.id).alias, porCasa.get(casaB.id).alias);
     assert.equal(new Set(despues.map(fila => fila.alias)).size, 3);
-    t.diagnostic('Identidad: 3 casas con anuncio y versión inicial; 2 casas en la misma cuenta con identificadores distintos; alias repetido rechazado con 23505 y 0 cambios.');
+    assert.equal(despues.some(fila => fila.alias === aliasA2 && fila.casa_id === casaA1.id), false);
+    t.diagnostic('Identidad: 3 casas con anuncio y versión inicial; 2 casas en la misma cuenta con identificadores distintos; cambio de alias rechazado con 23514 y alias repetido rechazado con 23505, con 0 cambios.');
   });
 });
 
@@ -425,12 +442,19 @@ test('importación del piloto antes de la migración: 006 vincula versión inici
   skip: sinBase ? pendiente : false
 }, async t => {
   const directorio = mkdtempSync(join(process.env.TEST_TMP || tmpdir(), 't015-orden-antiguo-'));
-  t.after(() => rmSync(directorio, { recursive: true, force: true }));
+  let server;
+  t.after(() => {
+    if (server) server.emit('close');
+    rmSync(directorio, { recursive: true, force: true });
+  });
   const respaldo = await crearRespaldo(directorio);
   await conEsquema(async ({ nombre, db, completar }) => {
     const cuenta = await insertarCuenta(db, nombre);
+    const responsablePrimero = await insertarResponsable(db, cuenta, 'Responsable Primero');
     const responsable = await insertarResponsable(db, cuenta, 'Responsable Importado');
+    assert.notEqual(responsablePrimero, responsable);
     const casa = await insertarCasa(db, cuenta, 'Casa importada ficticia');
+    const casaPrivada = await insertarCasa(db, cuenta, 'Casa preexistente no importada');
 
     const primera = await importarPiloto(db, {
       respaldo, casaId: casa.id, responsableId: responsable, esquema: nombre
@@ -476,6 +500,40 @@ test('importación del piloto antes de la migración: 006 vincula versión inici
     assert.equal(version.responsable_id, responsable);
     assert.ok(version.aprobada_en instanceof Date);
 
+    const { rows: [anuncioPrivado] } = await db.query(
+      `SELECT cuenta_id::text, alias, version_aprobada_id::text, version_pendiente_id::text, disponible
+       FROM anuncios WHERE casa_id = $1`, [casaPrivada.id]
+    );
+    const { rows: [versionPrivada] } = await db.query(
+      `SELECT numero, estado, aprobada_en, responsable_id::text
+       FROM versiones_anuncio WHERE casa_id = $1 AND numero = 1`, [casaPrivada.id]
+    );
+    assert.ok(anuncioPrivado);
+    assert.equal(anuncioPrivado.cuenta_id, cuenta);
+    assert.match(anuncioPrivado.alias, /^casa-[0-9a-f]{32}$/);
+    assert.equal(anuncioPrivado.version_aprobada_id, null);
+    assert.equal(anuncioPrivado.version_pendiente_id, null);
+    assert.equal(anuncioPrivado.disponible, false);
+    assert.equal(versionPrivada.numero, 1);
+    assert.equal(versionPrivada.estado, 'borrador');
+    assert.equal(versionPrivada.aprobada_en, null);
+    assert.equal(versionPrivada.responsable_id, responsablePrimero);
+    await rechazar404(obtenerCasaPublica(db, casaPrivada.id));
+
+    const settings = readSettings({ DATA_DIR: join(directorio, 'datos-app') });
+    server = createApp(settings, { cuentasPool: db });
+    const request = peticion(server);
+    const respuestaImportada = await request(`/api/casas/${casa.id}`);
+    assert.equal(respuestaImportada.status, 200);
+    const cuerpoImportado = await respuestaImportada.json();
+    assert.equal(cuerpoImportado.casaId, casa.id);
+    assert.equal(cuerpoImportado.titulo, 'Casa importada ficticia');
+    assert.equal('responsableId' in cuerpoImportado, false);
+    const respuestaPrivada = await request(`/api/casas/${casaPrivada.id}`);
+    assert.equal(respuestaPrivada.status, 404);
+    const cuerpoPrivado = await respuestaPrivada.json();
+    assert.doesNotMatch(JSON.stringify(cuerpoPrivado), /Casa preexistente no importada/);
+
     const { rows: consultasDespues } = await db.query(
       `SELECT id::text, solicitud::text, casa_id::text, responsable_id::text,
               huella, tipo, nombre, correo, movil, consentimiento, aviso, fuente, medio, campana, contenido,
@@ -511,7 +569,10 @@ test('importación del piloto antes de la migración: 006 vincula versión inici
     assert.equal((await db.query(
       'SELECT count(*)::int AS n FROM consultas WHERE version_id = $1', [version.id]
     )).rows[0].n, 2);
-    t.diagnostic('Orden T-009→T-015: migración 006 aplicada sobre 2 consultas y 1 cita importadas; versión inicial aprobada enlazada, 2 consultas vinculadas y 0 campos o referencias perdidas; repetición 0 nuevos y 2 existentes.');
+    assert.equal((await db.query(
+      'SELECT responsable_id::text FROM versiones_anuncio WHERE id = $1', [version.id]
+    )).rows[0].responsable_id, responsable);
+    t.diagnostic('Orden T-009→T-015: migración 006 aplicada sobre 2 consultas y 1 cita importadas; versión inicial aprobada enlazada al responsable importado, 2 consultas vinculadas y 0 campos o referencias perdidas; casa preexistente no importada permanece en borrador privado con GET 404; repetición 0 nuevos y 2 existentes.');
   }, { soloBaseline: true });
 });
 
@@ -523,17 +584,26 @@ test('la importación funciona sobre el esquema ampliado y conserva las referenc
   const respaldo = await crearRespaldo(directorio);
   await conEsquema(async ({ nombre, db }) => {
     const cuenta = await insertarCuenta(db, nombre);
-    const responsable = await insertarResponsable(db, cuenta, 'Responsable Ampliado');
+    const responsablePrimero = await insertarResponsable(db, cuenta, 'Responsable Primero Ampliado');
+    const responsable = await insertarResponsable(db, cuenta, 'Responsable Importado Ampliado');
+    assert.notEqual(responsablePrimero, responsable);
     const casa = await insertarCasa(db, cuenta, 'Casa ampliada ficticia');
+    const casaPrivada = await insertarCasa(db, cuenta, 'Casa ampliada no importada');
     const { rows: [anuncio] } = await db.query(
-      'SELECT alias, cuenta_id::text FROM anuncios WHERE casa_id = $1', [casa.id]
+      'SELECT alias, cuenta_id::text, version_aprobada_id::text FROM anuncios WHERE casa_id = $1',
+      [casa.id]
     );
     const { rows: [version] } = await db.query(
-      'SELECT id::text, numero, estado FROM versiones_anuncio WHERE casa_id = $1', [casa.id]
+      'SELECT id::text, numero, estado, responsable_id::text FROM versiones_anuncio WHERE casa_id = $1',
+      [casa.id]
     );
     assert.equal(anuncio.cuenta_id, cuenta);
+    assert.equal(anuncio.version_aprobada_id, null);
     assert.equal(version.numero, 1);
     assert.equal(version.estado, 'borrador');
+    assert.equal(version.responsable_id, responsablePrimero);
+    await rechazar404(obtenerCasaPublica(db, casa.id));
+    await rechazar404(obtenerCasaPublica(db, casaPrivada.id));
 
     const importada = await importarPiloto(db, {
       respaldo, casaId: casa.id, responsableId: responsable, esquema: nombre
@@ -556,19 +626,28 @@ test('la importación funciona sobre el esquema ampliado y conserva las referenc
       responsable_id: responsable, estado: 'reservada'
     }]);
 
-    await rechazar404(obtenerCasaPublica(db, casa.id));
-    await db.query(
-      `UPDATE versiones_anuncio SET estado = 'aprobada', aprobada_en = now() WHERE id = $1`,
+    const { rows: [versionDespues] } = await db.query(
+      'SELECT estado, responsable_id::text, aprobada_en FROM versiones_anuncio WHERE id = $1',
       [version.id]
     );
-    await db.query(
-      'UPDATE anuncios SET version_aprobada_id = $1, disponible = true WHERE casa_id = $2',
-      [version.id, casa.id]
+    const { rows: [anuncioDespues] } = await db.query(
+      'SELECT version_aprobada_id::text, disponible FROM anuncios WHERE casa_id = $1', [casa.id]
     );
+    assert.equal(versionDespues.estado, 'aprobada');
+    assert.equal(versionDespues.responsable_id, responsable);
+    assert.ok(versionDespues.aprobada_en instanceof Date);
+    assert.equal(anuncioDespues.version_aprobada_id, version.id);
+    assert.equal(anuncioDespues.disponible, true);
+
     const publica = await obtenerCasaPublica(db, casa.id);
     assert.equal(publica.versionId, version.id);
     assert.equal(publica.responsableId, responsable);
     assert.equal(publica.titulo, 'Casa ampliada ficticia');
+    await rechazar404(obtenerCasaPublica(db, casaPrivada.id));
+    const { rows: [anuncioPrivado] } = await db.query(
+      'SELECT version_aprobada_id::text, disponible FROM anuncios WHERE casa_id = $1', [casaPrivada.id]
+    );
+    assert.deepEqual(anuncioPrivado, { version_aprobada_id: null, disponible: false });
 
     const repetida = await importarPiloto(db, {
       respaldo, casaId: casa.id, responsableId: responsable, esquema: nombre
@@ -578,6 +657,7 @@ test('la importación funciona sobre el esquema ampliado y conserva las referenc
     });
     assert.equal((await db.query('SELECT count(*)::int AS n FROM consultas')).rows[0].n, 2);
     assert.equal((await db.query('SELECT count(*)::int AS n FROM citas')).rows[0].n, 1);
-    t.diagnostic('Orden T-015→T-009: importación sobre esquema ampliado con 2 consultas y 1 cita; 2 consultas vinculadas a la versión inicial de la casa, borrador privado 404 hasta aprobar y repetición idempotente.');
+    assert.equal((await obtenerCasaPublica(db, casa.id)).responsableId, responsable);
+    t.diagnostic('Orden T-015→T-009: importación sobre esquema ampliado con 2 consultas y 1 cita; versión inicial aprobada y enlazada al responsable importado (segundo de la cuenta), 2 consultas vinculadas, otra casa no importada privada con 404 y repetición idempotente.');
   });
 });
