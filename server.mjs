@@ -19,6 +19,7 @@ import {
   csrfValido, cookieSesion, cookieSesionExpirada
 } from './app/sesiones.mjs';
 import { openRecords, PublicError, saveEntry, slotsFor, validateEntry } from './app/registro.mjs';
+import { obtenerCasaPublica, vistaPublicaCasa } from './app/propiedades.mjs';
 
 const staticNames = new Map(['casa.css','casa.js','visor.js','registro.js','cuenta.js','sesion.js'].map(f => ['/' + f, join(root,'public',f)]));
 const mime = {'.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.png':'image/png'};
@@ -145,6 +146,14 @@ export function createApp(settings = readSettings(), {
         if (path === '/salud') return json(res,200,{estado:'ok'});
         if (path === '/api/horarios') return json(res,200,{zona:'America/El_Salvador', duracion:house.visitas.duracionMin, horarios:slotsFor(db,house,clock())});
         if (path === '/api/recorrido') return json(res,200,{ambientes:house.ambientes});
+        const casaPublica = /^\/api\/casas\/([^/]+)$/.exec(path);
+        if (casaPublica) {
+          let casaId;
+          try { casaId = decodeURIComponent(casaPublica[1]); }
+          catch { throw new PublicError(404,'Casa no encontrada.'); }
+          const casa = await obtenerCasaPublica(obtenerPool(), casaId);
+          return json(res,200,vistaPublicaCasa(casa));
+        }
         const file = staticNames.get(path) || media.get(path);
         if (!file) throw new PublicError(404,'Página no encontrada.');
         const size = statSync(file).size;
