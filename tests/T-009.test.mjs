@@ -45,16 +45,19 @@ const records = [
 ];
 const campos = Object.keys(records[0]);
 
-test('rechaza parámetros PostgreSQL repetidos al autorizar el destino de la muestra', async t => {
+test('rechaza destinos PostgreSQL ambiguos y transportes personalizados para la muestra', async () => {
   const original = process.env.TEST_DATABASE_URL;
   const autorizada = new URL('postgresql://ensayo:clave@localhost:5432/casa?host=ensayo&host=otro');
   process.env.TEST_DATABASE_URL = autorizada.href;
   const desviada = new URL('postgresql://ensayo:clave@localhost:5432/casa?host=otro&host=ensayo');
   const pool = createPool(desviada.href);
+  const transporteAlternativo = createPool({ connectionString: autorizada.href, stream: {} });
   try {
     assert.equal(esPoolEnsayo(pool), false);
+    assert.equal(esPoolEnsayo(transporteAlternativo), false);
   } finally {
     await pool.close();
+    await transporteAlternativo.close();
     if (original === undefined) delete process.env.TEST_DATABASE_URL;
     else process.env.TEST_DATABASE_URL = original;
   }

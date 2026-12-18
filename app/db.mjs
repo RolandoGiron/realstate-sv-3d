@@ -192,6 +192,8 @@ export function createPool(config = databaseUrl()) {
     close,
     get cerrado() { return Boolean(cierre); }
   };
-  if (mismaBase(options.connectionString, process.env.TEST_DATABASE_URL)) poolsEnsayo.add(facade);
+  // Una configuración de pg puede sustituir el transporte (stream) aun cuando
+  // connectionString coincida. Solo una URL directa puede identificar el ensayo.
+  if (typeof config === 'string' && mismaBase(config, process.env.TEST_DATABASE_URL)) poolsEnsayo.add(facade);
   return facade;
 }
