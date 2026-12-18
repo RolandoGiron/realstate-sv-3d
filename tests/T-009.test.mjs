@@ -254,6 +254,19 @@ test('restaura en otra base y mantiene la muestra en un esquema de ensayo separa
         respaldo: samplePath, casaId: casa.id, responsableId: responsable.id,
         esquema: sampleSchema, muestra: true
       }), /TEST_DATABASE_URL/);
+      for (const [key, value] of [['host', 'servidor-ajeno.example.test'], ['port', '1']]) {
+        const desviada = new URL(sampleUrl);
+        desviada.searchParams.set(key, value);
+        const poolDesviado = createPool(desviada.href);
+        try {
+          await assert.rejects(() => importarPiloto(poolDesviado, {
+            respaldo: samplePath, casaId: casa.id, responsableId: responsable.id,
+            esquema: sampleSchema, muestra: true
+          }), /TEST_DATABASE_URL/);
+        } finally {
+          await poolDesviado.close();
+        }
+      }
       const importada = await importarPiloto(sampleDb, {
         respaldo: samplePath, casaId: casa.id, responsableId: responsable.id,
         esquema: sampleSchema, muestra: true

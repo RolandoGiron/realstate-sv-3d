@@ -12,8 +12,11 @@ function mismaBase(actual, esperada) {
   try {
     const a = new URL(actual);
     const e = new URL(esperada);
+    const params = url => JSON.stringify([...url.searchParams]
+      .filter(([key]) => key !== 'options')
+      .sort(([keyA, valueA], [keyB, valueB]) => keyA.localeCompare(keyB) || valueA.localeCompare(valueB)));
     return a.protocol === e.protocol && a.host === e.host && a.username === e.username
-      && a.password === e.password && a.pathname === e.pathname;
+      && a.password === e.password && a.pathname === e.pathname && params(a) === params(e);
   } catch {
     return false;
   }
