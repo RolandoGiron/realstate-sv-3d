@@ -13,6 +13,16 @@ bash tools/casa.sh abrir
 
 Dentro de OpenCode escribe `/casa`. La selección y la revisión usan el entorno del VPS. También puedes ejecutar una tarea directamente con `bash tools/casa.sh ejecutar`, revisar con `bash tools/casa.sh revisar` y consultar el avance con `bash tools/casa.sh estado`. Usa una sola sesión de ejecución por checkout.
 
+## PostgreSQL de ensayo
+
+Para tareas de datos, abre OpenCode con una base PostgreSQL temporal:
+
+```bash
+sg docker -c 'bash tools/casa.sh ensayo abrir'
+```
+
+El proceso crea una red interna, entrega `TEST_DATABASE_URL` y elimina la base al salir. También puedes ejecutar una ficha con pruebas y revisión en ese entorno mediante `sg docker -c 'bash tools/casa.sh ensayo ejecutar T-009'`. Para las tareas que verifican el proxy o TLS, sigue el ensayo físico de la ficha.
+
 ## Node y ejecutables
 
 El proyecto y sus pruebas requieren Node 24 o posterior. Tener Node dentro del contenedor de la web no lo instala en la sesión SSH. El instalador descarga Node 24 de nodejs.org, verifica SHA-256 y lo guarda en `~/.local/share/casa-abierta/node` (o bajo `XDG_DATA_HOME`). Mantiene el Node del sistema. Repetir `instalar` reutiliza un Node compatible.

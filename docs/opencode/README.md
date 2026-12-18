@@ -59,6 +59,18 @@ Cada ficha identifica contexto, cambios previstos, pruebas y evidencia de cierre
 - Node.js 24 o posterior, Git con identidad configurada y un checkout de `mvp-propia`. Solo T-007 admite el archivo local inicial `compose.traefik.yaml` pendiente de versionar. En otro equipo, reconstruye esa variante siguiendo T-007 si falta.
 - OpenCode Desktop o CLI con Go conectado y Codex CLI con sesión iniciada. En Windows se detecta el ejecutable empaquetado en `%LOCALAPPDATA%\Programs\ai.opencode.desktop\resources\opencode-cli.exe`. Para rutas diferentes define `OPENCODE_BIN` o `CODEX_BIN` en el entorno con la ruta del ejecutable, sin argumentos. El cliente de escritorio debe heredar esas variables.
 - T-007 requiere Docker Compose y acceso autorizado a un entorno de ensayo con Traefik para demostrar persistencia y TLS. Desde T-008 usa PostgreSQL desechable para pruebas de datos. Elige una base distinta a producción. Consulta las fichas para correo simulado, R2, FFmpeg, material autorizado y equipos físicos.
+
+### Ensayo de tareas de datos
+
+En el VPS, prepara una base PostgreSQL 18 temporal en una red interna y abre OpenCode con el entorno de ensayo heredado:
+
+```bash
+sg docker -c 'bash tools/casa.sh ensayo abrir'
+```
+
+Para ejecutar una ficha y revisarla usando la misma base temporal, usa `sg docker -c 'bash tools/casa.sh ensayo ejecutar T-009'`. Para repetir solo las pruebas de una ficha y sus controles, usa `sg docker -c 'bash tools/casa.sh ensayo pruebas tests/T-009.test.mjs tests/piloto.test.mjs tests/opencode.test.mjs'`. La base se elimina al salir. Este lanzador sirve para tareas de datos. Las fichas que requieren Traefik siguen sus pasos de ensayo físico.
+
+En cada ficha, comprueba un caso válido y los errores que deben rechazar o revertir datos. En las correcciones reproduce primero el caso indicado por la revisión. Registra la base de Git, el SHA del ensayo, los conteos, las omisiones y los casos negativos. El revisor agrupa en un dictamen los problemas reproducibles que impiden cerrar la ficha.
 - Si se necesita una decisión comercial, una credencial, una prueba en Quest o una autorización externa, registra el bloqueo con precisión. Un bloqueo deja disponibles las tareas independientes que ya cumplan sus dependencias.
 
 ## Revisión de cada commit
@@ -66,7 +78,7 @@ Cada ficha identifica contexto, cambios previstos, pruebas y evidencia de cierre
 1. El ejecutor comprueba el SHA de partida. Entrega un único commit local con asunto `T-XXX: descripción`, tests y cambios en las columnas Estado y Evidencia de su fila. Adjunta fecha, modelo, resultados y evidencia de aceptación. La fila queda **En revisión** o **Bloqueada**.
 2. El coordinador verifica el commit, limita la edición del tracker a la propia fila, comprueba el diff y vuelve a ejecutar las pruebas del piloto, las del coordinador y la prueba técnica de la tarea. T-062 es una decisión comercial documentada.
 3. Codex lee el diff acumulado desde la base original, incluso después de varias correcciones. Examina el contrato, los casos de fallo y las pruebas externas. El programa recibe un dictamen estructurado, comprueba que el SHA siga vigente y crea un segundo commit local que solo registra la revisión. Una prueba fallida impide la aprobación.
-4. **Aprobada** habilita dependencias. **Correcciones** da prioridad a la misma tarea con los hallazgos. **Bloqueada** exige resolver la causa antes de reactivarla. **Planificada** se habilita cambiando la fila a **Pendiente** cuando se decida iniciar esa fase. T-058 requiere además una decisión favorable de T-057.
+4. **Aprobada** habilita dependencias. **Correcciones** da prioridad a la misma tarea con los hallazgos. **Bloqueada** exige resolver la causa y registrar evidencia explícita de reactivación antes de volver a revisión. **Planificada** se habilita cambiando la fila a **Pendiente** cuando se decida iniciar esa fase. T-058 requiere además una decisión favorable de T-057.
 
 El ciclo se activa al usar `/casa` o el comando de terminal. Para revisar una entrega hecha por otra vía, trae el commit a la rama y usa `revisar` con la fila en revisión y el asunto acordado. Los commits de ejecución y revisión quedan locales hasta que se publiquen. Después de comprobarlos, `git push origin mvp-propia` comparte el avance en GitHub.
 

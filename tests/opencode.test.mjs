@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { parseTracker, selectTask } from '../tools/opencode.mjs';
+import { canReviewAfterBlock, parseTracker, selectTask } from '../tools/opencode.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const tracker = 'docs/tracker-plataforma-inmobiliaria.md';
@@ -54,6 +54,18 @@ test('solo se despachan tareas pendientes con requisitos aprobados', () => {
   assert.throws(() => selectTask(tasks), /más de una tarea activa/);
 });
 
+test('una tarea bloqueada vuelve a revisión solo con evidencia explícita de reactivación', () => {
+  assert.equal(canReviewAfterBlock({state:'🔴 Bloqueada'}, {
+    state:'🟣 En revisión', evidence:'Base abc · Reactivación comprobada con la prueba pendiente.'
+  }), true);
+  assert.equal(canReviewAfterBlock({state:'🔴 Bloqueada'}, {
+    state:'🟣 En revisión', evidence:'Base abc · Pruebas locales aprobadas.'
+  }), false);
+  assert.equal(canReviewAfterBlock({state:'🟠 Correcciones'}, {
+    state:'🟣 En revisión', evidence:'Base abc · Reactivación comprobada.'
+  }), false);
+});
+
 test('Git real y clientes simulados: una prueba fallida impide aprobar y la corrección conserva el diff original', t => {
   const dir = mkdtempSync(join(tmpdir(),'casa-opencode-test-'));
   t.after(() => rmSync(dir, {recursive:true, force:true}));
@@ -95,7 +107,9 @@ test('Git real y clientes simulados: una prueba fallida impide aprobar y la corr
   env.CORREGIR = '1';
   assert.match(execute(), /🟢 Completada/);
   const tasks = parseTracker(readFileSync(join(dir,tracker),'utf8'));
-  assert.ok(tasks.get('T-007').evidence.includes('Base ' + original));
+  const evidence = tasks.get('T-007').evidence;
+  assert.equal(evidence.split('Base ' + original).length, 2);
+  assert.ok(evidence.endsWith('Última comprobación'));
   assert.equal(selectTask(tasks).id, 'T-008');
   assert.equal(git('rev-list','--count','HEAD'), '5');
   assert.equal(git('status','--porcelain'), '');

@@ -18,7 +18,7 @@ function implement(args) {
   const index = rows.findIndex(line => line.startsWith('| T-007 ·'));
   const cells = rows[index].split('|');
   cells[6] = ' 🟣 En revisión ';
-  cells[8] = ' Ejecución sintética ';
+  cells[8] = ' Base ' + process.env.BASE_ESPERADA + ' · Ejecución sintética ';
   rows[index] = cells.join('|');
   writeFileSync(tracker,rows.join('\n'));
   writeFileSync(testFile, process.env.CORREGIR ? 'import "node:test";\n' : 'throw Error("Fallo de prueba");\n');
@@ -35,8 +35,9 @@ processTools.spawnSync = function (program,args,options) {
   if (program === 'simular-codex') {
     assert.equal(args[args.indexOf('--sandbox') + 1],'read-only');
     assert.ok(options.input.includes(process.env.BASE_ESPERADA + '..'));
+    assert.match(options.input, /tests \d+, pass \d+, fail \d+, cancelled \d+, skipped \d+, todo \d+/);
     const output = args[args.indexOf('--output-last-message') + 1];
-    writeFileSync(output,JSON.stringify({dictamen:'APROBADA',resumen:'Dictamen simulado'}));
+    writeFileSync(output,JSON.stringify({dictamen:'APROBADA',resumen:'Dictamen simulado. '.repeat(30) + 'Última comprobación'}));
     return success('');
   }
   assert.ok(program === 'git' || program === process.execPath);

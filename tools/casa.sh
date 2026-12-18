@@ -63,7 +63,16 @@ case "$action" in
     node tools/opencode.mjs estado
     ;;
   abrir) exec "${OPENCODE_BIN:-opencode}" --standalone "$project_dir" ;;
-  pruebas) exec node --test 'tests/*.test.mjs' ;;
+  pruebas)
+    if [[ $# == 0 ]]; then set -- 'tests/*.test.mjs'; fi
+    exec node --test "$@"
+    ;;
+  ensayo)
+    case "${1:-}" in
+      abrir|ejecutar|revisar|pruebas) exec bash tools/ensayo-postgres.sh bash tools/casa.sh "$@" ;;
+      *) printf 'Usa ensayo con abrir, ejecutar, revisar o pruebas.\n' >&2; exit 2 ;;
+    esac
+    ;;
   estado|modelos|ficha|preparar|ejecutar|revisar) exec node tools/opencode.mjs "$action" "$@" ;;
-  *) printf 'Usa instalar, diagnostico, abrir, pruebas, estado, modelos, ficha, preparar, ejecutar o revisar.\n' >&2; exit 1 ;;
+  *) printf 'Usa instalar, diagnostico, abrir, ensayo, pruebas, estado, modelos, ficha, preparar, ejecutar o revisar.\n' >&2; exit 1 ;;
 esac

@@ -4,6 +4,6 @@
   "required": ["dictamen", "resumen"],
   "properties": {
     "dictamen": { "type": "string", "enum": ["APROBADA", "CORREGIR", "BLOQUEADA"] },
-    "resumen": { "type": "string", "description": "Evidencia y conclusión pública en español, máximo 450 caracteres sin datos privados." }
+    "resumen": { "type": "string", "description": "Evidencia y conclusión pública en español, máximo 1800 caracteres sin datos privados." }
   }
 }
