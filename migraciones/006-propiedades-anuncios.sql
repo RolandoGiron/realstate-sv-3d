@@ -71,36 +71,20 @@ CREATE TABLE IF NOT EXISTS importaciones_piloto (
     REFERENCES responsables(id, cuenta_id) ON DELETE RESTRICT ON UPDATE RESTRICT
 );
 
--- Transición desde importaciones ejecutadas con T-009 antes de esta corrección, cuando
--- todavía no existía la tabla de marcas. Si hay consultas, se reconoce cada casa importada
--- por el responsable de sus consultas. Si el respaldo era válido pero tenía cero registros,
--- la importación no dejó filas; en un esquema legado sin marcas ni consultas se conserva la
--- ficha con el responsable disponible de la cuenta. Si ya existen marcas explícitas, no se
--- infiere nada.
+-- T-009 legado no dejaba marca. Solo recuperamos la relación si todas las
+-- consultas de esa casa coinciden en un responsable de la misma cuenta.
+-- Para respaldos vacíos o ambiguos hay que repetir la importación explícita.
 INSERT INTO importaciones_piloto (casa_id, cuenta_id, responsable_id)
-SELECT ca.id, ca.cuenta_id,
-  COALESCE(importada.responsable_id, primer_responsable.id)
+SELECT ca.id, ca.cuenta_id, co.responsable_id
 FROM casas ca
-LEFT JOIN LATERAL (
-  SELECT co.responsable_id
-  FROM consultas co
-  WHERE co.casa_id = ca.id
-  ORDER BY co.creado_en, co.id
-  LIMIT 1
-) importada ON true
-LEFT JOIN LATERAL (
-  SELECT re.id
-  FROM responsables re
-  WHERE re.cuenta_id = ca.cuenta_id
-  ORDER BY re.creado_en, re.id
-  LIMIT 1
-) primer_responsable ON true
-WHERE NOT EXISTS (SELECT 1 FROM importaciones_piloto)
-  AND COALESCE(importada.responsable_id, primer_responsable.id) IS NOT NULL
-  AND (
-    importada.responsable_id IS NOT NULL
-    OR NOT EXISTS (SELECT 1 FROM consultas)
-  );
+JOIN consultas co ON co.casa_id = ca.id
+JOIN responsables re ON re.id = co.responsable_id AND re.cuenta_id = ca.cuenta_id
+WHERE NOT EXISTS (
+  SELECT 1 FROM consultas otra
+  WHERE otra.casa_id = ca.id AND otra.responsable_id <> co.responsable_id
+)
+GROUP BY ca.id, ca.cuenta_id, co.responsable_id
+ON CONFLICT (casa_id) DO NOTHING;
 
 -- Toda casa existente recibe su anuncio con el alias derivado de su identificador estable.
 -- Solo la ficha importada autorizada (la registrada por T-009) se vincula a una versión
@@ -136,9 +120,9 @@ WHERE ve.casa_id = an.casa_id AND ve.numero = 1 AND ve.estado = 'aprobada';
 -- compuesta impide que una consulta de una casa referencie una versión de otra.
 ALTER TABLE consultas ADD COLUMN version_id uuid;
 UPDATE consultas co
-SET version_id = an.version_aprobada_id
-FROM anuncios an
-WHERE an.casa_id = co.casa_id;
+SET version_id = ve.id
+FROM versiones_anuncio ve
+WHERE ve.casa_id = co.casa_id AND ve.numero = 1;
 ALTER TABLE consultas ALTER COLUMN version_id SET NOT NULL;
 ALTER TABLE consultas
   ADD CONSTRAINT consulta_pertenencia_version

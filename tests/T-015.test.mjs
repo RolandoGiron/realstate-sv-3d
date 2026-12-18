@@ -798,11 +798,16 @@ test('la importación con respaldo vacío registra la ficha importada en ambos �
   t.diagnostic('Respaldo vacío con 0 registros: ambos órdenes registraron la importación, aprobaron y publicaron la ficha importada con el responsable indicado (segundo de la cuenta) y 0 consultas.');
 });
 
-test('la transición desde la importación legada de f63ba21 con respaldo vacío conserva la ficha', {
+test('el respaldo legado vacío requiere identificar expresamente la casa y su responsable', {
   skip: sinBase ? pendiente : false
 }, async t => {
+  const directorio = mkdtempSync(join(process.env.TEST_TMP || tmpdir(), 't015-legado-'));
+  t.after(() => rmSync(directorio, { recursive: true, force: true }));
+  const respaldo = await crearRespaldo(directorio, [], 'vacio');
   await conEsquema(async ({ nombre, db, completar }) => {
     const cuenta = await insertarCuenta(db, nombre);
+    await insertarResponsable(db, cuenta, 'Otro responsable');
+    const privada = await insertarCasa(db, cuenta, 'Casa sin importar');
     const responsable = await insertarResponsable(db, cuenta, 'Responsable Legado Vacio');
     const casa = await insertarCasa(db, cuenta, 'Casa importada vacia legada');
 
@@ -819,6 +824,16 @@ test('la transición desde la importación legada de f63ba21 con respaldo vacío
 
     const aplicada = await completar();
     assert.deepEqual(aplicada.aplicadas, [6]);
+    const server = createApp(readSettings({ DATA_DIR: join(directorio, 'datos') }), { cuentasPool: db });
+    t.after(() => server.emit('close'));
+    const request = peticion(server);
+    for (const id of [casa.id, privada.id]) {
+      assert.equal((await request(`/api/casas/${id}`)).status, 404);
+    }
+    assert.equal((await db.query('SELECT * FROM importaciones_piloto')).rowCount, 0);
+    await importarPiloto(db, { respaldo, casaId: casa.id, responsableId: responsable, esquema: nombre });
+    assert.equal((await request(`/api/casas/${casa.id}`)).status, 200);
+    assert.equal((await request(`/api/casas/${privada.id}`)).status, 404);
     const { rows: [marca] } = await db.query(
       `SELECT casa_id::text, cuenta_id::text, responsable_id::text
        FROM importaciones_piloto WHERE casa_id = $1`, [casa.id]
@@ -840,6 +855,51 @@ test('la transición desde la importación legada de f63ba21 con respaldo vacío
     assert.equal(publica.versionId, version.id);
     assert.equal(publica.responsableId, responsable);
     assert.equal(publica.titulo, 'Casa importada vacia legada');
-    t.diagnostic('Transición legada vacía: importación f63ba21 con 0 registros sin tabla de marcas; migración 006 conservó identidad y responsable, creó la marca, aprobó y publicó la ficha.');
+  }, { soloBaseline: true });
+});
+
+test('006 reconoce las consultas legadas aunque otra casa ya tenga marca explícita', {
+  skip: sinBase ? pendiente : false
+}, async t => {
+  const directorio = mkdtempSync(join(process.env.TEST_TMP || tmpdir(), 't015-mixto-'));
+  t.after(() => rmSync(directorio, { recursive: true, force: true }));
+  const respaldo = await crearRespaldo(directorio, [], 'vacio');
+  await conEsquema(async ({ nombre, db, completar }) => {
+    const cuenta = await insertarCuenta(db, nombre);
+    const primero = await insertarResponsable(db, cuenta, 'Primero');
+    const segundo = await insertarResponsable(db, cuenta, 'Segundo');
+    const antigua = await insertarCasa(db, cuenta, 'Casa antigua');
+    const nueva = await insertarCasa(db, cuenta, 'Casa nueva');
+    await importarLegadoF63ba21(db, { esquema: nombre, casaId: antigua.id, responsableId: segundo });
+    await importarPiloto(db, { respaldo, esquema: nombre, casaId: nueva.id, responsableId: primero });
+    await completar();
+    const publica = await obtenerCasaPublica(db, antigua.id);
+    assert.equal(publica.responsableId, segundo);
+    assert.equal((await obtenerCasaPublica(db, nueva.id)).responsableId, primero);
+    const consultas = await db.query('SELECT version_id FROM consultas WHERE casa_id = $1', [antigua.id]);
+    assert.deepEqual(consultas.rows.map(c => c.version_id), [publica.versionId, publica.versionId]);
+  }, { soloBaseline: true });
+});
+
+test('006 conserva consultas con responsables distintos sin publicar la casa', {
+  skip: sinBase ? pendiente : false
+}, async () => {
+  await conEsquema(async ({ nombre, db, completar }) => {
+    const cuenta = await insertarCuenta(db, nombre);
+    const casa = await insertarCasa(db, cuenta, 'Casa sin responsable confirmado');
+    for (const [i, fila] of registros.entries()) {
+      const responsableId = await insertarResponsable(db, cuenta, `Responsable ${i}`);
+      await importarLegadoF63ba21(db, {
+        esquema: nombre, casaId: casa.id, responsableId, filas: [fila]
+      });
+    }
+    await completar();
+    await rechazar404(obtenerCasaPublica(db, casa.id));
+    assert.equal((await db.query('SELECT * FROM importaciones_piloto')).rowCount, 0);
+    const consultas = await db.query(`
+      SELECT co.id FROM consultas co
+      JOIN versiones_anuncio ve ON ve.id = co.version_id AND ve.casa_id = co.casa_id
+      WHERE ve.casa_id = $1 AND ve.estado = 'borrador'`, [casa.id]);
+    assert.equal(consultas.rowCount, 2);
   }, { soloBaseline: true });
 });
