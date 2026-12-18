@@ -136,7 +136,7 @@ export async function importarPiloto(db, {
   try {
     return await db.transaction(async query => {
       const { rows: casas } = await query(
-        `SELECT cuenta_id FROM ${prefix}casas WHERE id = $1::uuid`, [casa]);
+        `SELECT cuenta_id, titulo FROM ${prefix}casas WHERE id = $1::uuid FOR SHARE`, [casa]);
       const { rows: responsables } = await query(
         `SELECT cuenta_id FROM ${prefix}responsables WHERE id = $1::uuid`, [responsable]);
       if (!casas.length || !responsables.length || casas[0].cuenta_id !== responsables[0].cuenta_id) {
@@ -166,13 +166,15 @@ export async function importarPiloto(db, {
            FROM ${prefix}anuncios WHERE casa_id = $1::uuid FOR UPDATE`, [casa]);
         if (!anuncios.length) throw new Error('La casa no tiene anuncio en el esquema ampliado.');
         const { rows: iniciales } = await query(
-          `SELECT id::text, estado
+          `SELECT id::text, estado, titulo, descripcion, aprobada_en
            FROM ${prefix}versiones_anuncio
            WHERE casa_id = $1::uuid AND numero = 1 FOR UPDATE`, [casa]);
         if (!iniciales.length) throw new Error('La casa no tiene versión inicial en el esquema ampliado.');
         const inicial = iniciales[0];
         versionInicial = inicial.id;
-        if (!anuncios[0].version_aprobada_id && inicial.estado === 'borrador') {
+        const intacta = inicial.estado === 'borrador' && inicial.aprobada_en === null
+          && inicial.titulo === casas[0].titulo && inicial.descripcion === '';
+        if (!anuncios[0].version_aprobada_id && intacta) {
           await query(
             `UPDATE ${prefix}versiones_anuncio
              SET responsable_id = $1::uuid, estado = 'aprobada', aprobada_en = now(), actualizado_en = now()
@@ -190,13 +192,15 @@ export async function importarPiloto(db, {
         const { rows } = await query(`SELECT id::text, solicitud::text, casa_id::text, responsable_id::text,
           huella, tipo, nombre, correo, movil, consentimiento, aviso, fuente, medio, campana, contenido,
           (extract(epoch FROM creado_en) * 1000)::numeric::text AS creado_ms
-          FROM ${prefix}consultas WHERE id = $1::uuid OR solicitud = $2::uuid`,
+          ${versionInicial ? ', version_id' : ''}
+          FROM ${prefix}consultas WHERE id = $1::uuid OR solicitud = $2::uuid FOR UPDATE`,
         [record.referencia, record.solicitud]);
         if (!rows.length) {
           pendientes.push(record);
           continue;
         }
-        if (rows.length !== 1 || !sameConsultation(rows[0], record, casa, responsable)) {
+        if (rows.length !== 1 || (versionInicial && rows[0].version_id !== versionInicial)
+            || !sameConsultation(rows[0], record, casa, responsable)) {
           throw new ImportConflict('La copia tiene referencias o claves de reintento incompatibles con el destino.');
         }
         if (record.tipo === 'visita') {

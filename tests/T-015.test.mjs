@@ -989,6 +989,17 @@ test('el piloto conserva sus consultas en la versión inicial aunque GET publiqu
     assert.equal(respuesta.status, 200);
     assert.equal((await respuesta.json()).titulo, 'Casa vigente');
     assert.equal((await obtenerCasaPublica(db, casa.id)).versionId, segunda.id);
+
+    await db.query('UPDATE consultas SET version_id = $1 WHERE id = $2', [segunda.id, registros[0].referencia]);
+    await db.query("UPDATE importaciones_piloto SET importada_en = '2000-01-01 00:00:00+00'");
+    await assert.rejects(importarPiloto(db, {
+      respaldo, casaId: casa.id, responsableId, esquema: nombre
+    }), /incompatibles/);
+    const marca = await db.query('SELECT importada_en FROM importaciones_piloto');
+    assert.equal(marca.rows[0].importada_en.toISOString(), '2000-01-01T00:00:00.000Z');
+    assert.equal((await obtenerCasaPublica(db, casa.id)).versionId, segunda.id);
+    const conflicto = await db.query('SELECT version_id FROM consultas WHERE id = $1', [registros[0].referencia]);
+    assert.equal(conflicto.rows[0].version_id, segunda.id);
   });
 });
 
@@ -1015,4 +1026,28 @@ test('la muestra anterior a 006 puede crear su marca en el esquema de ensayo vac
     await completar();
     assert.equal((await obtenerCasaPublica(db, casa.id)).responsableId, responsableId);
   }, { soloBaseline: true, muestra: true });
+});
+
+test('un respaldo vacío no publica el título ni la descripción de un borrador editado', {
+  skip: sinBase ? pendiente : false
+}, async t => {
+  const directorio = mkdtempSync(join(process.env.TEST_TMP || tmpdir(), 't015-privado-'));
+  t.after(() => rmSync(directorio, { recursive: true, force: true }));
+  const respaldo = await crearRespaldo(directorio, [], 'vacio');
+  await conEsquema(async ({ nombre, db }) => {
+    const cuenta = await insertarCuenta(db, nombre);
+    const responsableId = await insertarResponsable(db, cuenta);
+    const server = createApp(readSettings({ DATA_DIR: join(directorio, 'datos') }), { cuentasPool: db });
+    t.after(() => server.emit('close'));
+    for (const campo of ['titulo', 'descripcion']) {
+      const casa = await insertarCasa(db, cuenta, 'Casa original');
+      await db.query(`UPDATE versiones_anuncio SET ${campo} = 'Edición privada' WHERE casa_id = $1`, [casa.id]);
+      await importarPiloto(db, { respaldo, casaId: casa.id, responsableId, esquema: nombre });
+      const respuesta = await peticion(server)(`/api/casas/${casa.id}`);
+      assert.equal(respuesta.status, 404);
+      assert.doesNotMatch(await respuesta.text(), /Edición privada/);
+      const version = await db.query(`SELECT estado, ${campo} FROM versiones_anuncio WHERE casa_id = $1`, [casa.id]);
+      assert.deepEqual(version.rows, [{ estado: 'borrador', [campo]: 'Edición privada' }]);
+    }
+  });
 });
