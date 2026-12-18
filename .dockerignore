@@ -6,6 +6,7 @@
 !tools/
 !tools/gestionar.mjs
 !tools/migrar.mjs
+!tools/importar-piloto.mjs
 !migraciones/
 !migraciones/**
 !media/

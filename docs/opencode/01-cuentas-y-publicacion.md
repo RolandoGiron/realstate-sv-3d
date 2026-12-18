@@ -36,9 +36,11 @@ Estas fichas describen trabajo por implementar sobre el piloto de Node.js 24. Co
 
 **Implementación.** Crea `tools/importar-piloto.mjs` con entrada explícita de respaldo consistente, configuración de la casa y responsable asignado. Lee la copia mediante `node:sqlite`, valida su integridad e importa en una transacción de PostgreSQL. Conserva referencias, claves de reintento, huellas, campañas, consentimientos, fechas, duraciones y estados. Convierte los turnos de El Salvador a UTC. Separa la muestra en ensayo. Ante referencias repetidas con valores incompatibles, detén la operación y presenta el conflicto sin datos personales.
 
+**Preparación del ensayo.** Genera `casa.sqlite` ficticia con el esquema de `app/registro.mjs` y crea `casa.sqlite` de respaldo usando `backup` de `node:sqlite` mientras el origen opera en WAL. Deja una escritura sin checkpoint para demostrar que la copia la conserva. Pasa al importador la ruta de ese respaldo y un JSON con `casaId`, `responsableId`, `esquema` y `muestra`. Restaura en otra base PostgreSQL y comprueba agenda ocupada y liberada. La muestra usa únicamente `TEST_DATABASE_URL` y un esquema separado que comienza con `muestra_`. La SQLite guarda el estado cancelado, pero no la hora de cancelación. Consérvalo usando `-infinity` como marca de hora desconocida y no la presentes como hora real.
+
 **Pruebas.** Con `node --test tests/T-009.test.mjs` importa dos veces, compara los registros, restaura el respaldo en otra base y verifica turnos ocupados y cancelados. Simula una colisión y comprueba reversión.
 
-**Evidencia.** Adjunta conteos, diferencias, tiempo de restauración y procedimiento de corte y conciliación de escrituras posteriores.
+**Evidencia.** Adjunta conteos y diferencias tras la primera importación y la repetición, tiempo de restauración en la base nueva, separación de la muestra, resultado de la colisión y procedimiento de corte. Suspende las escrituras SQLite para crear la copia final, compara agenda y conteos antes del cambio, y conserva un registro de las escrituras PostgreSQL posteriores. Si hay que volver atrás, concilia esas escrituras antes de reabrir SQLite y nunca reemplaces datos posteriores al corte con la copia inicial.
 
 <a id="t-010"></a>
 
