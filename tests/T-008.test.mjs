@@ -440,6 +440,20 @@ test('R3 ensayo: HTTPS llega al contenedor recreado y la base privada conserva s
     'exec psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"', 'psql', sql]);
   const accesoHistorial = "SELECT has_table_privilege('casa_app', 'public.migraciones', 'SELECT')";
   const accesoTruncate = "SELECT has_table_privilege('casa_app', 'public.citas', 'TRUNCATE')";
+  // Ejercita la configuración de permisos con el rol y la clave del ensayo
+  // aislado, sin alterar el rol global de la base indicada por TEST_DATABASE_URL.
+  const destino = 't008_permisos_' + randomBytes(6).toString('hex');
+  sqlPostgres(`CREATE SCHEMA ${destino}`);
+  try {
+    revisar(compose(['run', '--rm', '--no-deps', '-e', `PGOPTIONS=-c search_path=${destino},public`, 'migrar']));
+    assert.equal(sqlPostgres(`SELECT has_schema_privilege('casa_app', '${destino}', 'USAGE')
+      AND NOT has_schema_privilege('casa_app', '${destino}', 'CREATE')
+      AND has_table_privilege('casa_app', '${destino}.cuentas', 'INSERT')
+      AND NOT has_table_privilege('casa_app', '${destino}.migraciones', 'SELECT')`), 't');
+    assert.equal(sqlPostgres(`SELECT count(*) FROM ${destino}.migraciones`), String(leerMigraciones().length));
+  } finally {
+    sqlPostgres(`DROP SCHEMA ${destino} CASCADE`);
+  }
   function conPermisosDirectos(trabajo) {
     assert.equal(sqlPostgres(accesoHistorial), 'f');
     assert.equal(sqlPostgres(accesoTruncate), 'f');
@@ -522,15 +536,19 @@ const db = createPool();
 const r = await db.query(${JSON.stringify(sql.text)}, ${JSON.stringify(sql.params)});
 console.log(JSON.stringify(r.rows));
 await db.close();`]);
-  ejecutarSqlApp({ text: 'INSERT INTO cuentas (correo) VALUES ($1)', params: [correo] });
-  const reinicio = compose(['up', '-d', '--no-deps', '--force-recreate', '--wait', 'postgres']);
-  assert.equal(reinicio.error, undefined);
-  assert.equal(reinicio.status, 0, reinicio.stderr);
-  const [filaPersistida] = JSON.parse(ejecutarSqlApp({
-    text: 'SELECT count(*)::int AS n FROM cuentas WHERE correo = $1', params: [correo]
-  }));
-  assert.equal(filaPersistida.n, 1, 'La cuenta ficticia debe persistir tras recrear PostgreSQL');
-  ejecutarSqlApp({ text: 'DELETE FROM cuentas WHERE correo = $1', params: [correo] });
+  try {
+    ejecutarSqlApp({ text: 'INSERT INTO cuentas (correo) VALUES ($1)', params: [correo] });
+    revisar(compose(['up', '-d', '--no-deps', '--force-recreate', '--wait', 'postgres']));
+    const nuevoPostgres = idServicio('postgres');
+    assert.notEqual(nuevoPostgres, idPostgres);
+    comprobarMontajes(nuevoPostgres, 'postgres_data', '/var/lib/postgresql');
+    const [filaPersistida] = JSON.parse(ejecutarSqlApp({
+      text: 'SELECT count(*)::int AS n FROM cuentas WHERE correo = $1', params: [correo]
+    }));
+    assert.equal(filaPersistida.n, 1, 'La cuenta ficticia debe persistir tras recrear PostgreSQL');
+  } finally {
+    ejecutarSqlApp({ text: 'DELETE FROM cuentas WHERE correo = $1', params: [correo] });
+  }
   revisar(compose(['up', '-d', '--no-deps', '--force-recreate', '--wait', 'app']));
   const appRecreada = idServicio('app');
   assert.match(appRecreada, /^[0-9a-f]{64}$/);
@@ -560,6 +578,35 @@ test('las opciones de la URL de ensayo no pueden eludir el esquema desechable', 
     const { rows: [{ esquema }] } = await db.query('SELECT current_schema() AS esquema');
     assert.equal(esquema, nombre);
   }, { url: url.href });
+});
+
+test('el historial y el archivo siguiente siguen en el esquema original tras SET LOCAL y SET', { skip: sinBase ? pendienteBase : false }, async t => {
+  const directorio = mkdtempSync(join(tmpdir(), 't008-esquemas-'));
+  t.after(() => rmSync(directorio, { recursive: true, force: true }));
+  copiarMigraciones(directorio);
+  const version = siguienteVersion();
+  await conEsquema(async a => {
+    await conEsquema(async b => {
+      await migrar(a.db);
+      await migrar(b.db);
+      const antes = await historial(qDe(b.db));
+      writeFileSync(join(directorio, nombreMigracion(version, 'local')),
+        `CREATE TABLE marca_local (id int); SET LOCAL search_path = ${b.nombre};`);
+      writeFileSync(join(directorio, nombreMigracion(version + 1, 'sesion')),
+        `CREATE TABLE marca_sesion (id int); SET search_path = ${b.nombre};`);
+      writeFileSync(join(directorio, nombreMigracion(version + 2, 'siguiente')), 'CREATE TABLE marca_siguiente (id int);');
+      const { aplicadas } = await migrar(a.db, { directorio });
+      assert.deepEqual(aplicadas, [version, version + 1, version + 2]);
+      assert.deepEqual((await historial(qDe(a.db))).slice(-3).map(fila => fila.version), aplicadas);
+      assert.deepEqual(await historial(qDe(b.db)), antes);
+      const { rows } = await a.admin.query(`SELECT table_schema, table_name FROM information_schema.tables
+        WHERE table_schema IN ($1, $2) AND table_name LIKE 'marca_%' ORDER BY table_name`, [a.nombre, b.nombre]);
+      assert.deepEqual(rows, ['marca_local', 'marca_sesion', 'marca_siguiente'].map(table_name => ({
+        table_schema: a.nombre, table_name
+      })));
+      assert.deepEqual((await migrar(a.db, { directorio })).aplicadas, []);
+    });
+  });
 });
 
 test('migración inicial, datos ficticios y reaplicación paralela conservan esquema, historial y datos', { skip: sinBase ? pendienteBase : false }, async () => {

@@ -12,7 +12,7 @@ import { createPool, databaseUrl } from '../app/db.mjs';
 
 export const directorioMigraciones = fileURLToPath(new URL('../migraciones/', import.meta.url));
 export const bloqueoMigraciones = [0x43415341, 0x4d494752]; // «CASA» y «MIGR» como dos enteros de 4 bytes
-const historial = `CREATE TABLE IF NOT EXISTS migraciones (
+const crearHistorial = esquema => `CREATE TABLE IF NOT EXISTS ${esquema}.migraciones (
   version integer PRIMARY KEY,
   nombre text NOT NULL,
   sha256 text NOT NULL,
@@ -60,7 +60,6 @@ export function leerMigraciones(directorio = directorioMigraciones) {
 }
 
 function comprobarHistorial(aplicadas, migraciones) {
-  const versiones = new Set(migraciones.map(m => m.version));
   for (const fila of aplicadas) {
     const migracion = migraciones.find(m => m.version === fila.version);
     if (!migracion) throw new Error(`La versión ${fila.version} aplicada en la base no existe entre los archivos de migración.`);
@@ -78,16 +77,18 @@ async function tomarBloqueo(client, esperaMs) {
   }
 }
 
-async function aplicar(client, migracion) {
+async function aplicar(client, migracion, esquema) {
   const inicio = Date.now();
   await client.query('BEGIN');
   try {
+    // Cada archivo empieza en el destino original incluso si el anterior usó SET.
+    await client.query("SELECT pg_catalog.set_config('search_path', $1, true)", [`${esquema}, public`]);
     // El ajuste dura lo que la transacción: si el archivo la cerrara, dejaría de valer «1».
     await client.query("SET LOCAL casa.migrando = '1'");
     await client.query(envolverMigracion(migracion.sql));
-    const { rows: [estado] } = await client.query("SELECT current_setting('casa.migrando', true) AS valor");
+    const { rows: [estado] } = await client.query("SELECT pg_catalog.current_setting('casa.migrando', true) AS valor");
     if (estado.valor !== '1') throw new Error('la migración alteró la transacción externa del ejecutor');
-    await client.query('INSERT INTO migraciones (version, nombre, sha256, duracion_ms) VALUES ($1, $2, $3, $4)',
+    await client.query(`INSERT INTO ${esquema}.migraciones (version, nombre, sha256, duracion_ms) VALUES ($1, $2, $3, $4)`,
       [migracion.version, migracion.nombre, migracion.sha256, Date.now() - inicio]);
     const confirmacion = await client.query('COMMIT');
     if (confirmacion.command !== 'COMMIT') throw new Error('PostgreSQL revirtió la migración.');
@@ -99,11 +100,12 @@ async function aplicar(client, migracion) {
 
 // La aplicación solo opera sobre las tablas de negocio. El historial y el esquema
 // pertenecen al rol que aplica las migraciones, también en volúmenes ya inicializados.
-async function configurarAplicacion(client, clave) {
-  const tablas = ['public.cuentas', 'public.responsables', 'public.casas', 'public.consultas', 'public.citas'];
+async function configurarAplicacion(client, clave, esquema) {
+  const tablas = ['cuentas', 'responsables', 'casas', 'consultas', 'citas'].map(tabla => `${esquema}.${tabla}`);
   const tablasSql = tablas.join(', ');
   await client.query('BEGIN');
   try {
+    await client.query('SET LOCAL search_path = pg_catalog');
     await client.query(`DO $$
       BEGIN
         IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'casa_app') THEN
@@ -114,22 +116,21 @@ async function configurarAplicacion(client, clave) {
           OR EXISTS (SELECT FROM pg_auth_members WHERE member = r.oid)
           OR EXISTS (SELECT FROM pg_shdepend WHERE refclassid = 'pg_authid'::regclass
                        AND refobjid = r.oid AND deptype = 'o')
-        )) OR has_schema_privilege('casa_app', 'public', 'CREATE')
-           OR has_database_privilege('casa_app', current_database(), 'CREATE') THEN
+        )) OR has_database_privilege('casa_app', current_database(), 'CREATE') THEN
           RAISE EXCEPTION 'El rol casa_app ya existe con privilegios incompatibles';
         END IF;
       END $$`);
-    await client.query('GRANT USAGE ON SCHEMA public TO casa_app');
-    await client.query(`REVOKE ALL PRIVILEGES ON ${tablasSql}, public.migraciones FROM casa_app`);
+    const { rows: [permisos] } = await client.query(
+      "SELECT has_schema_privilege('casa_app', $1::regnamespace::oid, 'CREATE') AS crear", [esquema]);
+    if (permisos.crear) throw new Error('El rol casa_app tiene permisos de creación en el esquema de destino.');
+    await client.query(`GRANT USAGE ON SCHEMA ${esquema} TO casa_app`);
+    await client.query(`REVOKE ALL PRIVILEGES ON ${tablasSql}, ${esquema}.migraciones FROM casa_app`);
     await client.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON ${tablasSql} TO casa_app`);
-    await client.query(`DO $$
-      BEGIN
-        IF has_table_privilege('casa_app', 'public.migraciones',
-             'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN')
-           OR has_any_column_privilege('casa_app', 'public.migraciones', 'SELECT, INSERT, UPDATE, REFERENCES') THEN
-          RAISE EXCEPTION 'El rol casa_app conserva permisos sobre el historial de migraciones';
-        END IF;
-      END $$`);
+    const { rows: [historial] } = await client.query(`SELECT
+      has_table_privilege('casa_app', $1::text, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN')
+      OR has_any_column_privilege('casa_app', $1::text, 'SELECT, INSERT, UPDATE, REFERENCES') AS acceso`,
+    [`${esquema}.migraciones`]);
+    if (historial.acceso) throw new Error('El rol casa_app conserva permisos sobre el historial de migraciones.');
     const { rows: permisosExcesivos } = await client.query(`SELECT tabla FROM unnest($1::text[]) AS tabla
       WHERE has_table_privilege('casa_app', tabla,
         'TRUNCATE, REFERENCES, TRIGGER, MAINTAIN, SELECT WITH GRANT OPTION, INSERT WITH GRANT OPTION,
@@ -160,17 +161,21 @@ export async function migrar(db, { directorio = directorioMigraciones, esperaBlo
   try {
     await tomarBloqueo(client, esperaBloqueoMs);
     bloqueado = true;
-    await client.query(historial);
-    const { rows: aplicadas } = await client.query('SELECT version, nombre, sha256 FROM migraciones ORDER BY version');
+    // El identificador viene citado por PostgreSQL, nunca de SQL concatenado por el llamador.
+    const { rows: [{ esquema }] } = await client.query(
+      'SELECT pg_catalog.quote_ident(pg_catalog.current_schema()) AS esquema');
+    if (!esquema) throw new Error('No hay un esquema de destino en la conexión de migración.');
+    await client.query(crearHistorial(esquema));
+    const { rows: aplicadas } = await client.query(`SELECT version, nombre, sha256 FROM ${esquema}.migraciones ORDER BY version`);
     comprobarHistorial(aplicadas, migraciones);
     const hechas = new Set(aplicadas.map(fila => fila.version));
     const resultado = { aplicadas: [], previas: aplicadas.map(fila => fila.version) };
     for (const migracion of migraciones) {
       if (hechas.has(migracion.version)) continue;
-      await aplicar(client, migracion);
+      await aplicar(client, migracion, esquema);
       resultado.aplicadas.push(migracion.version);
     }
-    if (claveAplicacion !== undefined) await configurarAplicacion(client, claveAplicacion);
+    if (claveAplicacion !== undefined) await configurarAplicacion(client, claveAplicacion, esquema);
     return resultado;
   } finally {
     if (bloqueado) {
