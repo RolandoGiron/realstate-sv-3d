@@ -3,12 +3,15 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { once } from 'node:events';
+import { spawn } from 'node:child_process';
+import { createServer as crearServidorNet } from 'node:net';
 import { Readable, Writable } from 'node:stream';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../server.mjs';
-import { readSettings } from '../app/config.mjs';
-import { crearAdaptadorCorreo } from '../app/correo.mjs';
+import { readSettings, root } from '../app/config.mjs';
+import { crearAdaptadorCorreo, validarUrlSmtp } from '../app/correo.mjs';
+import { crearSesion, huellaSesion, leerSesion } from '../app/sesiones.mjs';
 import { createPool } from '../app/db.mjs';
 import { migrar } from '../tools/migrar.mjs';
 import {
@@ -134,6 +137,120 @@ async function solicitar(entorno, ruta, correo, opciones = {}) {
   return entorno.enviar(ruta, { correo }, opciones);
 }
 
+async function iniciarSmtpPrueba() {
+  const mensajes = [];
+  const esperas = [];
+  const servidor = crearServidorNet(socket => {
+    socket.write('220 prueba.local ESMTP\r\n');
+    let buffer = '';
+    let enDatos = false;
+    const sobre = { de: '', para: [] };
+    socket.on('error', () => {});
+    socket.on('data', chunk => {
+      buffer += chunk.toString('utf8');
+      if (enDatos) {
+        const fin = buffer.indexOf('\r\n.\r\n');
+        if (fin === -1) return;
+        const datos = buffer.slice(0, fin);
+        buffer = buffer.slice(fin + 5);
+        enDatos = false;
+        const mensaje = { ...sobre, datos, para: [...sobre.para] };
+        const espera = esperas.shift();
+        if (espera) espera(mensaje);
+        else mensajes.push(mensaje);
+        socket.write('250 2.0.0 Aceptado\r\n');
+        return;
+      }
+      let indice;
+      while ((indice = buffer.indexOf('\r\n')) !== -1) {
+        const linea = buffer.slice(0, indice);
+        buffer = buffer.slice(indice + 2);
+        const orden = linea.toUpperCase();
+        if (orden.startsWith('EHLO') || orden.startsWith('HELO')) socket.write('250 prueba.local\r\n');
+        else if (orden.startsWith('MAIL FROM:')) {
+          sobre.de = /<([^>]+)>/.exec(linea)?.[1] ?? '';
+          sobre.para = [];
+          socket.write('250 2.1.0 OK\r\n');
+        } else if (orden.startsWith('RCPT TO:')) {
+          sobre.para.push(/<([^>]+)>/.exec(linea)?.[1] ?? '');
+          socket.write('250 2.1.5 OK\r\n');
+        } else if (orden === 'DATA') {
+          enDatos = true;
+          buffer = '';
+          socket.write('354 Marca el final con punto\r\n');
+          break;
+        } else if (orden === 'QUIT') {
+          socket.write('221 Hasta luego\r\n');
+          socket.end();
+        } else socket.write('500 No soportado\r\n');
+      }
+    });
+  });
+  await new Promise((resolve, reject) => {
+    servidor.once('error', reject);
+    servidor.listen(0, '127.0.0.1', resolve);
+  });
+  const { port } = servidor.address();
+  return {
+    url: `smtp://127.0.0.1:${port}`,
+    siguiente(timeoutMs = 5000) {
+      if (mensajes.length) return Promise.resolve(mensajes.shift());
+      return new Promise((resolve, reject) => {
+        const temporizador = setTimeout(() => reject(new Error('No llegó el correo de prueba.')), timeoutMs);
+        esperas.push(mensaje => { clearTimeout(temporizador); resolve(mensaje); });
+      });
+    },
+    cerrar: () => new Promise(resolve => servidor.close(() => resolve()))
+  };
+}
+
+function decodificarMensaje(mensaje) {
+  const [cabeceras, ...resto] = mensaje.datos.split('\r\n\r\n');
+  const mapa = {};
+  for (const linea of cabeceras.split('\r\n')) {
+    const separador = linea.indexOf(': ');
+    if (separador > 0) mapa[linea.slice(0, separador).toLowerCase()] = linea.slice(separador + 2);
+  }
+  let asunto = mapa.subject ?? '';
+  const codificado = /^=\?UTF-8\?B\?([^?]+)\?=$/i.exec(asunto);
+  if (codificado) asunto = Buffer.from(codificado[1], 'base64').toString('utf8');
+  const cuerpo = resto.join('\r\n\r\n').replace(/\r\n/g, '');
+  return {
+    de: mapa.from,
+    para: mapa.to,
+    asunto,
+    texto: Buffer.from(cuerpo, 'base64').toString('utf8'),
+    sobreDe: mensaje.de,
+    sobrePara: mensaje.para
+  };
+}
+
+async function puertoLibre() {
+  const servidor = crearServidorNet();
+  await new Promise((resolve, reject) => {
+    servidor.once('error', reject);
+    servidor.listen(0, '127.0.0.1', resolve);
+  });
+  const { port } = servidor.address();
+  await new Promise(resolve => servidor.close(resolve));
+  return port;
+}
+
+async function esperarSalud(url, hijo, timeoutMs = 10000) {
+  const limite = Date.now() + timeoutMs;
+  let salida = false;
+  hijo.once('exit', () => { salida = true; });
+  while (Date.now() < limite) {
+    if (salida) throw new Error('El servidor real terminó antes de responder /salud.');
+    try {
+      const respuesta = await fetch(url + '/salud');
+      if (respuesta.ok) return;
+    } catch {}
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  throw new Error('El servidor real no respondió /salud a tiempo.');
+}
+
 test('el adaptador configura remitente y construye enlaces desde SITE_ORIGIN', async () => {
   const enviados = [];
   const adaptador = crearAdaptadorCorreo({
@@ -150,6 +267,9 @@ test('el adaptador configura remitente y construye enlaces desde SITE_ORIGIN', a
   assert.match(enviados[0].texto, new RegExp(`${ORIGEN.replaceAll('.', '\\.')}/verificar\\?token=`));
   assert.throws(() => crearAdaptadorCorreo({ remitente: '', origen: ORIGEN, transporte: async () => {} }), /MAIL_FROM/);
   assert.throws(() => crearAdaptadorCorreo({ remitente: REMITENTE, origen: 'ftp://casa.ejemplo.test', transporte: async () => {} }), /SITE_ORIGIN/);
+  assert.throws(() => validarUrlSmtp('http://casa.ejemplo.test'), /SMTP_URL/);
+  assert.throws(() => validarUrlSmtp('smtp://'), /SMTP_URL/);
+  assert.throws(() => validarUrlSmtp('smtp://casa.ejemplo.test:0'), /SMTP_URL/);
 });
 
 test('abrir los enlaces muestra el formulario sin consumir el token', async () => {
@@ -485,5 +605,124 @@ test('rechaza correo inválido, token ausente y origen externo', {
     assert.equal(externo.status, 403);
     assert.equal(buzon.length, 0);
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM tokens_cuenta')).rows[0].n, 0);
+  });
+});
+
+test('una sesión previa deja de ser válida tras restablecer la contraseña', {
+  skip: sinBase ? pendiente : false
+}, async () => {
+  await conEntorno(async entorno => {
+    const { pool, buzon, enviar, reloj } = entorno;
+    const correo = 'sesion.ficticia@example.test';
+    const cuenta = await registrar(entorno, correo);
+    const previa = await crearSesion(pool, { cuentaId: cuenta.id, ahora: reloj.ahora() });
+    const { rows: [fila] } = await pool.query(
+      'SELECT huella, version_sesiones FROM sesiones WHERE cuenta_id = $1', [cuenta.id]);
+    assert.equal(fila.huella, huellaSesion(previa.token));
+    assert.notEqual(fila.huella, previa.token);
+    assert.equal(fila.version_sesiones, 0);
+    assert.deepEqual(await leerSesion(pool, { token: previa.token, ahora: reloj.ahora() }), {
+      cuentaId: cuenta.id, rol: 'anunciante', correoVerificado: false
+    });
+
+    assert.equal((await solicitar(entorno, '/api/recuperacion/solicitar', correo)).status, 202);
+    const token = tokenDe(buzon[0], '/recuperar');
+    const confirmacion = await enviar('/api/recuperacion/confirmar', { token, contrasena: CLAVE_NUEVA });
+    assert.equal(confirmacion.status, 200);
+    await confirmacion.text();
+    assert.equal(await leerSesion(pool, { token: previa.token, ahora: reloj.ahora() }), null,
+      'La sesión anterior debe quedar invalidada por la versión incrementada.');
+    const { rows: [cuentaFinal] } = await pool.query(
+      'SELECT version_sesiones FROM cuentas WHERE id = $1', [cuenta.id]);
+    assert.equal(cuentaFinal.version_sesiones, 1);
+
+    const nueva = await crearSesion(pool, { cuentaId: cuenta.id, ahora: reloj.ahora() });
+    assert.deepEqual(await leerSesion(pool, { token: nueva.token, ahora: reloj.ahora() }), {
+      cuentaId: cuenta.id, rol: 'anunciante', correoVerificado: false
+    });
+    assert.equal(await leerSesion(pool, { token: previa.token, ahora: reloj.ahora() }), null);
+  });
+});
+
+test('el arranque real entrega verificación y recuperación mediante SMTP de ensayo', {
+  skip: sinBase ? pendiente : false
+}, async () => {
+  await conEntorno(async entorno => {
+    const { pool } = entorno;
+    const correo = 'arranque.ficticia@example.test';
+    const smtp = await iniciarSmtpPrueba();
+    const puerto = await puertoLibre();
+    const direccion = new URL(urlBase);
+    direccion.searchParams.set('options', `-c search_path=${entorno.nombre},public`);
+    const hijo = spawn(process.execPath, ['server.mjs'], {
+      cwd: root,
+      env: {
+        ...process.env,
+        PORT: String(puerto),
+        HOST: '127.0.0.1',
+        SITE_ORIGIN: ORIGEN,
+        MAIL_FROM: REMITENTE,
+        SMTP_URL: smtp.url,
+        DATA_DIR: entorno.settings.dir,
+        DATABASE_URL: direccion.href
+      },
+      stdio: ['ignore', 'ignore', 'pipe']
+    });
+    hijo.stderr.resume();
+    try {
+      await esperarSalud(`http://127.0.0.1:${puerto}`, hijo);
+      const base = `http://127.0.0.1:${puerto}`;
+      const enviarReal = (ruta, payload) => fetch(base + ruta, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: ORIGEN },
+        body: JSON.stringify(payload)
+      });
+
+      const registro = await enviarReal('/api/registro', { correo, contrasena: CLAVE });
+      assert.equal(registro.status, 202);
+      await registro.text();
+
+      const solicitudVerificacion = await enviarReal('/api/verificacion/solicitar', { correo });
+      assert.equal(solicitudVerificacion.status, 202);
+      assert.deepEqual(await solicitudVerificacion.json(), { mensaje: RESPUESTA_VERIFICACION.mensaje });
+      const mensajeVerificacion = decodificarMensaje(await smtp.siguiente());
+      assert.equal(mensajeVerificacion.sobreDe, 'no-responder@casa.ejemplo.test');
+      assert.deepEqual(mensajeVerificacion.sobrePara, [correo]);
+      assert.match(mensajeVerificacion.asunto, /Verifica tu correo/);
+      const tokenVerificacion = tokenDe(mensajeVerificacion, '/verificar');
+      const pagina = await fetch(`${base}/verificar?token=${tokenVerificacion}`);
+      assert.equal(pagina.status, 200);
+      await pagina.text();
+      const confirmacionVerificacion = await enviarReal('/api/verificacion/confirmar', { token: tokenVerificacion });
+      assert.equal(confirmacionVerificacion.status, 200);
+      await confirmacionVerificacion.text();
+      const { rows: [verificada] } = await pool.query(
+        'SELECT correo_verificado_en FROM cuentas WHERE correo = $1', [correo]);
+      assert.ok(verificada.correo_verificado_en);
+
+      const solicitudRecuperacion = await enviarReal('/api/recuperacion/solicitar', { correo });
+      assert.equal(solicitudRecuperacion.status, 202);
+      assert.deepEqual(await solicitudRecuperacion.json(), { mensaje: RESPUESTA_RECUPERACION.mensaje });
+      const mensajeRecuperacion = decodificarMensaje(await smtp.siguiente());
+      assert.deepEqual(mensajeRecuperacion.sobrePara, [correo]);
+      assert.match(mensajeRecuperacion.asunto, /Restablece tu contraseña/);
+      const tokenRecuperacion = tokenDe(mensajeRecuperacion, '/recuperar');
+      const confirmacionRecuperacion = await enviarReal('/api/recuperacion/confirmar', {
+        token: tokenRecuperacion, contrasena: CLAVE_NUEVA
+      });
+      assert.equal(confirmacionRecuperacion.status, 200);
+      await confirmacionRecuperacion.text();
+      const { rows: [cuenta] } = await pool.query(
+        'SELECT contrasena_hash, version_sesiones FROM cuentas WHERE correo = $1', [correo]);
+      assert.equal(await verificarContrasena(CLAVE_NUEVA, cuenta.contrasena_hash), true);
+      assert.equal(cuenta.version_sesiones, 1);
+    } finally {
+      if (hijo.exitCode === null) {
+        hijo.kill('SIGTERM');
+        await Promise.race([once(hijo, 'exit'), new Promise(resolve => setTimeout(resolve, 2000))]);
+      }
+      if (hijo.exitCode === null) hijo.kill('SIGKILL');
+      await smtp.cerrar();
+    }
   });
 });

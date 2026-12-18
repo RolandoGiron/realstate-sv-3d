@@ -6,7 +6,7 @@ import { isIP } from 'node:net';
 import { createHash } from 'node:crypto';
 import { readSettings, root } from './app/config.mjs';
 import { page, registroPage, verificacionPage, recuperacionPage } from './app/pagina.mjs';
-import { crearAdaptadorCorreo } from './app/correo.mjs';
+import { crearAdaptadorCorreo, crearTransporteSmtp, crearTransporteArchivo } from './app/correo.mjs';
 import { createPool, databaseUrl } from './app/db.mjs';
 import {
   normalizarCorreo, esCorreoValido, registrarCuenta,
@@ -63,10 +63,18 @@ export function createApp(settings = readSettings(), {
   const {house,media} = settings;
   const html = page(settings);
   const htmlRegistro = registroPage(settings);
+  const transportePorDefecto = settings.smtpUrl
+    ? crearTransporteSmtp(settings.smtpUrl)
+    : settings.house.demostracion
+      ? crearTransporteArchivo(join(settings.dir, 'correo-simulado.ndjson'))
+      : null;
+  if (!correo && !transporteCorreo && !transportePorDefecto) {
+    throw new Error('Falta SMTP_URL para configurar el envío de correo.');
+  }
   const adaptadorCorreo = correo || crearAdaptadorCorreo({
     remitente: settings.correoRemitente,
     origen: settings.origin,
-    transporte: transporteCorreo || (async () => { throw new Error('El envío de correo no está configurado.'); })
+    transporte: transporteCorreo || transportePorDefecto
   });
   const limit = rateLimit();
   const limitRegistroOrigen = rateLimit({max: 10, message: 'Hay varios intentos de registro. Intenta de nuevo en 15 minutos.'});

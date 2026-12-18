@@ -14,6 +14,7 @@ services:
       SITE_ORIGIN: "https://${SITE_DOMAIN:?Define SITE_DOMAIN en .env}"
       CASA_CONFIG: "${CASA_CONFIG:-config/muestra.json}"
       MAIL_FROM: "${MAIL_FROM:-}"
+      SMTP_URL: "${SMTP_URL:-}"
       TRUST_CADDY: "1"
       DATABASE_URL: "postgresql://casa_app:${POSTGRES_APP_PASSWORD:?Define POSTGRES_APP_PASSWORD en .env}@postgres:5432/${POSTGRES_DB:-casa_abierta}"
     volumes:
