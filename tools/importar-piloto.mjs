@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { basename } from 'node:path';
-import { createPool } from '../app/db.mjs';
+import { createPool, esPoolEnsayo } from '../app/db.mjs';
 import { fromSlot } from '../app/agenda.mjs';
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -105,6 +105,9 @@ function sameAppointment(actual, record, houseId, managerId) {
 export async function importarPiloto(db, {
   respaldo, casaId, responsableId, esquema = 'public', muestra = false
 }) {
+  if (muestra && !esPoolEnsayo(db)) {
+    throw new Error('La muestra requiere un grupo de conexiones creado con TEST_DATABASE_URL.');
+  }
   if (!uuid.test(casaId) || !uuid.test(responsableId)) {
     throw new Error('Indica identificadores UUID válidos de casa y responsable.');
   }

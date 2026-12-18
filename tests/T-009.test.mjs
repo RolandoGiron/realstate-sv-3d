@@ -236,9 +236,8 @@ test('restaura en otra base y mantiene la muestra en un esquema de ensayo separa
     t.diagnostic(`Base nueva: 3 consultas y 2 citas restauradas en ${segundos}s.`);
 
     const sampleSchema = 'muestra_' + randomBytes(5).toString('hex');
-    await target.db.query(`CREATE SCHEMA "${sampleSchema}"`);
-    const sampleUrl = new URL(target.db.connectionString ?? baseUrl);
-    sampleUrl.pathname = '/' + target.name;
+    await target.admin.query(`CREATE SCHEMA "${sampleSchema}"`);
+    const sampleUrl = new URL(baseUrl);
     sampleUrl.searchParams.set('options', `-c search_path=${sampleSchema},public`);
     const sampleDb = createPool(sampleUrl.href);
     try {
@@ -251,6 +250,10 @@ test('restaura en otra base y mantiene la muestra en un esquema de ensayo separa
       const { rows: [casa] } = await sampleDb.query(
         'INSERT INTO casas (cuenta_id, titulo) VALUES ($1, $2) RETURNING id',
         [cuenta.id, 'Casa de muestra']);
+      await assert.rejects(() => importarPiloto(target.db, {
+        respaldo: samplePath, casaId: casa.id, responsableId: responsable.id,
+        esquema: sampleSchema, muestra: true
+      }), /TEST_DATABASE_URL/);
       const importada = await importarPiloto(sampleDb, {
         respaldo: samplePath, casaId: casa.id, responsableId: responsable.id,
         esquema: sampleSchema, muestra: true
@@ -258,10 +261,13 @@ test('restaura en otra base y mantiene la muestra en un esquema de ensayo separa
       assert.equal(importada.importados, 3);
       assert.equal((await sampleDb.query(`SELECT count(*)::int AS n FROM "${sampleSchema}".consultas`)).rows[0].n, 3);
       assert.equal((await target.db.query('SELECT count(*)::int AS n FROM consultas')).rows[0].n, 3);
-      assert.equal((await target.db.query(`SELECT count(*)::int AS n FROM "${sampleSchema}".consultas`)).rows[0].n, 3);
+      const { rows: [{ base: baseReal }] } = await target.db.query('SELECT current_database() AS base');
+      const { rows: [{ base: baseMuestra }] } = await sampleDb.query('SELECT current_database() AS base');
+      assert.notEqual(baseMuestra, baseReal);
       t.diagnostic('Muestra: 3 consultas en esquema aislado. La base principal conserva sus 3 consultas.');
     } finally {
       await sampleDb.close();
+      await target.admin.query(`DROP SCHEMA "${sampleSchema}" CASCADE`);
     }
   });
 });

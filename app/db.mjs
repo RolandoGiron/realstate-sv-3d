@@ -5,6 +5,23 @@ import pg from 'pg';
 // solo crea el grupo quien lo solicita. Toda consulta pasa por parámetros $1, $2…
 
 const cerrado = 'El grupo de conexiones de PostgreSQL está cerrado.';
+const poolsEnsayo = new WeakSet();
+
+function mismaBase(actual, esperada) {
+  if (!actual || !esperada) return false;
+  try {
+    const a = new URL(actual);
+    const e = new URL(esperada);
+    return a.protocol === e.protocol && a.host === e.host && a.username === e.username
+      && a.password === e.password && a.pathname === e.pathname;
+  } catch {
+    return false;
+  }
+}
+
+export function esPoolEnsayo(pool) {
+  return poolsEnsayo.has(pool);
+}
 
 function validar(text, params) {
   if (typeof text !== 'string' || !text.trim()) throw new TypeError('La consulta debe ser texto SQL.');
@@ -154,11 +171,13 @@ export function createPool(config = databaseUrl()) {
     return seguir(prestarConexion(true));
   }
 
-  return {
+  const facade = {
     query,
     transaction,
     connect,
     close,
     get cerrado() { return Boolean(cierre); }
   };
+  if (mismaBase(options.connectionString, process.env.TEST_DATABASE_URL)) poolsEnsayo.add(facade);
+  return facade;
 }
