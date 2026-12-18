@@ -182,16 +182,14 @@ function comprobarAdaptador(adaptadorCorreo, metodo) {
   }
 }
 
-async function emitirToken(pool, { cuenta, proposito, ahora, adaptadorCorreo }) {
-  const token = generarToken();
-  const huella = huellaToken(token);
-  const expira = new Date(ahora.getTime() + DURACION_TOKEN_MS[proposito]);
-  const { rows: [registro] } = await pool.query(
-    `INSERT INTO tokens_cuenta (cuenta_id, proposito, huella, creado_en, expira_en)
-     VALUES ($1, $2, $3, $4, $5)
-     RETURNING id`,
-    [cuenta.id, proposito, huella, ahora, expira]
-  );
+async function entregarToken(pool, {
+  registroId,
+  cuenta,
+  proposito,
+  token,
+  adaptadorCorreo,
+  alFallarEntrega
+}) {
   try {
     if (proposito === PROPOSITOS_TOKEN.verificacion) {
       await adaptadorCorreo.enviarVerificacion({ para: cuenta.correo, token });
@@ -203,13 +201,51 @@ async function emitirToken(pool, { cuenta, proposito, ahora, adaptadorCorreo }) 
     // Si la entrega falla, el token no debe quedar utilizable aunque el enlace no haya llegado.
     await pool.query(
       'DELETE FROM tokens_cuenta WHERE id = $1 AND consumido_en IS NULL',
-      [registro.id]
+      [registroId]
     ).catch(() => {});
+    try {
+      if (typeof alFallarEntrega === 'function') alFallarEntrega();
+    } catch {}
     return { enviado: false, falloEntrega: true };
   }
 }
 
-export async function solicitarVerificacion(pool, { correo, adaptadorCorreo, ahora = new Date() } = {}) {
+async function emitirToken(pool, {
+  cuenta,
+  proposito,
+  ahora,
+  adaptadorCorreo,
+  alFallarEntrega
+}) {
+  const token = generarToken();
+  const huella = huellaToken(token);
+  const expira = new Date(ahora.getTime() + DURACION_TOKEN_MS[proposito]);
+  const { rows: [registro] } = await pool.query(
+    `INSERT INTO tokens_cuenta (cuenta_id, proposito, huella, creado_en, expira_en)
+     VALUES ($1, $2, $3, $4, $5)
+     RETURNING id`,
+    [cuenta.id, proposito, huella, ahora, expira]
+  );
+  // La respuesta no espera al SMTP: una cuenta existente y una dirección desconocida
+  // comparten el mismo recorrido de respuesta aunque la entrega tarde o falle.
+  const entrega = entregarToken(pool, {
+    registroId: registro.id,
+    cuenta,
+    proposito,
+    token,
+    adaptadorCorreo,
+    alFallarEntrega
+  });
+  entrega.catch(() => {});
+  return { enviado: true, entrega };
+}
+
+export async function solicitarVerificacion(pool, {
+  correo,
+  adaptadorCorreo,
+  ahora = new Date(),
+  alFallarEntrega
+} = {}) {
   const direccion = validarSolicitudCorreo({ correo });
   const momento = fechaValida(ahora);
   comprobarAdaptador(adaptadorCorreo, 'enviarVerificacion');
@@ -222,11 +258,17 @@ export async function solicitarVerificacion(pool, { correo, adaptadorCorreo, aho
     cuenta,
     proposito: PROPOSITOS_TOKEN.verificacion,
     ahora: momento,
-    adaptadorCorreo
+    adaptadorCorreo,
+    alFallarEntrega
   });
 }
 
-export async function solicitarRecuperacion(pool, { correo, adaptadorCorreo, ahora = new Date() } = {}) {
+export async function solicitarRecuperacion(pool, {
+  correo,
+  adaptadorCorreo,
+  ahora = new Date(),
+  alFallarEntrega
+} = {}) {
   const direccion = validarSolicitudCorreo({ correo });
   const momento = fechaValida(ahora);
   comprobarAdaptador(adaptadorCorreo, 'enviarRecuperacion');
@@ -239,7 +281,8 @@ export async function solicitarRecuperacion(pool, { correo, adaptadorCorreo, aho
     cuenta,
     proposito: PROPOSITOS_TOKEN.recuperacion,
     ahora: momento,
-    adaptadorCorreo
+    adaptadorCorreo,
+    alFallarEntrega
   });
 }
 

@@ -1,16 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { once } from 'node:events';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createServer as crearServidorNet } from 'node:net';
+import { TLSSocket, createSecureContext } from 'node:tls';
 import { Readable, Writable } from 'node:stream';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../server.mjs';
 import { readSettings, root } from '../app/config.mjs';
-import { crearAdaptadorCorreo, validarUrlSmtp } from '../app/correo.mjs';
+import { crearAdaptadorCorreo, crearTransporteSmtp, validarUrlSmtp } from '../app/correo.mjs';
 import { crearSesion, huellaSesion, leerSesion } from '../app/sesiones.mjs';
 import { createPool } from '../app/db.mjs';
 import { migrar } from '../tools/migrar.mjs';
@@ -79,7 +80,9 @@ async function conEntorno(trabajo, { max = 10 } = {}) {
     };
     const buzon = [];
     let fallarEntrega = false;
+    let retrasoEntrega = null;
     const transporteCorreo = async mensaje => {
+      if (retrasoEntrega) await retrasoEntrega;
       if (fallarEntrega) throw new Error('Fallo ficticio de entrega.');
       buzon.push(mensaje);
     };
@@ -97,7 +100,8 @@ async function conEntorno(trabajo, { max = 10 } = {}) {
     });
     const contexto = {
       nombre, admin, pool, settings, request, enviar, buzon, reloj,
-      setFalloEntrega: valor => { fallarEntrega = Boolean(valor); }
+      setFalloEntrega: valor => { fallarEntrega = Boolean(valor); },
+      setRetrasoEntrega: promesa => { retrasoEntrega = promesa; }
     };
     return await trabajo(contexto);
   } finally {
@@ -137,16 +141,40 @@ async function solicitar(entorno, ruta, correo, opciones = {}) {
   return entorno.enviar(ruta, { correo }, opciones);
 }
 
-async function iniciarSmtpPrueba() {
+function crearCertificadoSmtpPrueba() {
+  const dir = mkdtempSync(join(process.env.TEST_TMP || tmpdir(), 't011-smtp-cert-'));
+  const clave = join(dir, 'clave.pem');
+  const certificado = join(dir, 'certificado.pem');
+  const resultado = spawnSync('openssl', [
+    'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+    '-keyout', clave, '-out', certificado, '-days', '1',
+    '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1'
+  ], { encoding: 'utf8', windowsHide: true });
+  if (resultado.error || resultado.status !== 0) {
+    rmSync(dir, { recursive: true, force: true });
+    throw new Error('No se pudo generar el certificado local de ensayo para SMTP.');
+  }
+  return {
+    ruta: certificado,
+    key: readFileSync(clave),
+    cert: readFileSync(certificado),
+    limpiar: () => rmSync(dir, { recursive: true, force: true })
+  };
+}
+
+async function iniciarSmtpPrueba({ startTls = false, certificado = null } = {}) {
   const mensajes = [];
   const esperas = [];
-  const servidor = crearServidorNet(socket => {
-    socket.write('220 prueba.local ESMTP\r\n');
+  const ordenes = [];
+  const sockets = new Set();
+  const contexto = startTls && certificado
+    ? createSecureContext({ key: certificado.key, cert: certificado.cert })
+    : null;
+  function atender(socket, { saludar = true, sobre = { de: '', para: [] } } = {}) {
+    if (saludar) socket.write('220 prueba.local ESMTP\r\n');
     let buffer = '';
     let enDatos = false;
-    const sobre = { de: '', para: [] };
-    socket.on('error', () => {});
-    socket.on('data', chunk => {
+    const alDatos = chunk => {
       buffer += chunk.toString('utf8');
       if (enDatos) {
         const fin = buffer.indexOf('\r\n.\r\n');
@@ -154,7 +182,7 @@ async function iniciarSmtpPrueba() {
         const datos = buffer.slice(0, fin);
         buffer = buffer.slice(fin + 5);
         enDatos = false;
-        const mensaje = { ...sobre, datos, para: [...sobre.para] };
+        const mensaje = { de: sobre.de, para: [...sobre.para], datos };
         const espera = esperas.shift();
         if (espera) espera(mensaje);
         else mensajes.push(mensaje);
@@ -165,9 +193,23 @@ async function iniciarSmtpPrueba() {
       while ((indice = buffer.indexOf('\r\n')) !== -1) {
         const linea = buffer.slice(0, indice);
         buffer = buffer.slice(indice + 2);
+        ordenes.push(linea);
         const orden = linea.toUpperCase();
-        if (orden.startsWith('EHLO') || orden.startsWith('HELO')) socket.write('250 prueba.local\r\n');
-        else if (orden.startsWith('MAIL FROM:')) {
+        if (orden.startsWith('EHLO') || orden.startsWith('HELO')) {
+          if (startTls && !socket.encrypted) socket.write('250-prueba.local\r\n250 STARTTLS\r\n');
+          else socket.write('250 prueba.local\r\n');
+        } else if (orden === 'STARTTLS') {
+          if (!contexto) {
+            socket.write('454 TLS no disponible\r\n');
+            continue;
+          }
+          socket.write('220 2.0.0 Listo para TLS\r\n');
+          socket.off('data', alDatos);
+          const tlsSocket = new TLSSocket(socket, { isServer: true, secureContext: contexto });
+          tlsSocket.on('error', () => {});
+          atender(tlsSocket, { saludar: false, sobre });
+          return;
+        } else if (orden.startsWith('MAIL FROM:')) {
           sobre.de = /<([^>]+)>/.exec(linea)?.[1] ?? '';
           sobre.para = [];
           socket.write('250 2.1.0 OK\r\n');
@@ -184,7 +226,14 @@ async function iniciarSmtpPrueba() {
           socket.end();
         } else socket.write('500 No soportado\r\n');
       }
-    });
+    };
+    socket.on('data', alDatos);
+    socket.on('error', () => {});
+  }
+  const servidor = crearServidorNet(socket => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    atender(socket, { saludar: true });
   });
   await new Promise((resolve, reject) => {
     servidor.once('error', reject);
@@ -193,6 +242,8 @@ async function iniciarSmtpPrueba() {
   const { port } = servidor.address();
   return {
     url: `smtp://127.0.0.1:${port}`,
+    mensajes,
+    ordenes,
     siguiente(timeoutMs = 5000) {
       if (mensajes.length) return Promise.resolve(mensajes.shift());
       return new Promise((resolve, reject) => {
@@ -200,7 +251,10 @@ async function iniciarSmtpPrueba() {
         esperas.push(mensaje => { clearTimeout(temporizador); resolve(mensaje); });
       });
     },
-    cerrar: () => new Promise(resolve => servidor.close(() => resolve()))
+    cerrar: () => new Promise(resolve => {
+      for (const socket of sockets) socket.destroy();
+      servidor.close(() => resolve());
+    })
   };
 }
 
@@ -270,6 +324,28 @@ test('el adaptador configura remitente y construye enlaces desde SITE_ORIGIN', a
   assert.throws(() => validarUrlSmtp('http://casa.ejemplo.test'), /SMTP_URL/);
   assert.throws(() => validarUrlSmtp('smtp://'), /SMTP_URL/);
   assert.throws(() => validarUrlSmtp('smtp://casa.ejemplo.test:0'), /SMTP_URL/);
+});
+
+test('el transporte SMTP rechaza la entrega sin STARTTLS y no transmite el mensaje', async () => {
+  const smtp = await iniciarSmtpPrueba();
+  try {
+    const transporte = crearTransporteSmtp(smtp.url);
+    await assert.rejects(
+      () => transporte({
+        de: REMITENTE,
+        para: 'persona.ficticia@example.test',
+        asunto: 'Aviso ficticio',
+        texto: 'Contenido ficticio que no debe transmitirse sin TLS.'
+      }),
+      /STARTTLS|TLS/
+    );
+    assert.ok(smtp.ordenes.some(orden => /^EHLO\b/i.test(orden)), 'Debe completarse el saludo SMTP antes de rechazar.');
+    assert.equal(smtp.mensajes.length, 0);
+    assert.equal(smtp.ordenes.some(orden => /^(MAIL FROM|RCPT TO|DATA)\b/i.test(orden)), false,
+      'Sin STARTTLS no debe transmitirse el sobre ni el contenido.');
+  } finally {
+    await smtp.cerrar();
+  }
 });
 
 test('abrir los enlaces muestra el formulario sin consumir el token', async () => {
@@ -529,7 +605,14 @@ test('un fallo de entrega no deja token utilizable y mantiene la respuesta gené
     assert.equal(recuperacion.status, 202);
     assert.deepEqual(await recuperacion.json(), { mensaje: RESPUESTA_RECUPERACION.mensaje });
     assert.equal(buzon.length, 0);
-    assert.equal((await pool.query('SELECT count(*)::int AS n FROM tokens_cuenta')).rows[0].n, 0);
+    const limiteLimpieza = Date.now() + 2000;
+    let tokensFallidos = -1;
+    while (Date.now() < limiteLimpieza) {
+      tokensFallidos = (await pool.query('SELECT count(*)::int AS n FROM tokens_cuenta')).rows[0].n;
+      if (tokensFallidos === 0) break;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.equal(tokensFallidos, 0, 'El token de una entrega fallida debe eliminarse.');
     const { rows: [intacta] } = await pool.query(
       'SELECT contrasena_hash, correo_verificado_en, version_sesiones FROM cuentas WHERE id = $1', [cuenta.id]);
     assert.equal(intacta.contrasena_hash, cuenta.contrasena_hash);
@@ -608,6 +691,59 @@ test('rechaza correo inválido, token ausente y origen externo', {
   });
 });
 
+test('las solicitudes conocidas y desconocidas no esperan la entrega SMTP', {
+  skip: sinBase ? pendiente : false
+}, async () => {
+  await conEntorno(async entorno => {
+    const { pool, buzon, setRetrasoEntrega } = entorno;
+    const correo = 'tiempo.ficticia@example.test';
+    const desconocido = 'desconocida.tiempo@example.test';
+    await registrar(entorno, correo);
+
+    let liberar;
+    const compuerta = new Promise(resolve => { liberar = resolve; });
+    setRetrasoEntrega(compuerta);
+    const medir = async (ruta, direccion, ip) => {
+      const inicio = performance.now();
+      const respuesta = await Promise.race([
+        solicitar(entorno, ruta, direccion, { ip }),
+        new Promise((_, reject) => setTimeout(
+          () => reject(new Error('La solicitud esperó a la entrega SMTP.')), 1000))
+      ]);
+      return { respuesta, cuerpo: await respuesta.json(), ms: performance.now() - inicio };
+    };
+
+    try {
+      const verificacionConocida = await medir('/api/verificacion/solicitar', correo, '198.51.100.10');
+      const verificacionDesconocida = await medir('/api/verificacion/solicitar', desconocido, '198.51.100.11');
+      const recuperacionConocida = await medir('/api/recuperacion/solicitar', correo, '198.51.100.12');
+      const recuperacionDesconocida = await medir('/api/recuperacion/solicitar', desconocido, '198.51.100.13');
+      const casos = [verificacionConocida, verificacionDesconocida, recuperacionConocida, recuperacionDesconocida];
+      for (const caso of casos) {
+        assert.equal(caso.respuesta.status, 202);
+        assert.ok(caso.ms < 500, `La respuesta no debe esperar la entrega SMTP: ${Math.round(caso.ms)} ms`);
+      }
+      assert.deepEqual(verificacionConocida.cuerpo, RESPUESTA_VERIFICACION);
+      assert.deepEqual(verificacionDesconocida.cuerpo, RESPUESTA_VERIFICACION);
+      assert.deepEqual(recuperacionConocida.cuerpo, RESPUESTA_RECUPERACION);
+      assert.deepEqual(recuperacionDesconocida.cuerpo, RESPUESTA_RECUPERACION);
+      assert.equal(buzon.length, 0, 'La entrega debe seguir pendiente mientras la compuerta está cerrada.');
+      assert.equal((await pool.query(
+        "SELECT count(*)::int AS n FROM tokens_cuenta WHERE proposito = 'verificacion'")).rows[0].n, 1);
+      assert.equal((await pool.query(
+        "SELECT count(*)::int AS n FROM tokens_cuenta WHERE proposito = 'recuperacion'")).rows[0].n, 1);
+    } finally {
+      liberar();
+    }
+
+    const limite = Date.now() + 2000;
+    while (buzon.length < 2 && Date.now() < limite) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.equal(buzon.length, 2, 'Las dos entregas pendientes deben completarse al liberar la compuerta.');
+  });
+});
+
 test('una sesión previa deja de ser válida tras restablecer la contraseña', {
   skip: sinBase ? pendiente : false
 }, async () => {
@@ -650,7 +786,8 @@ test('el arranque real entrega verificación y recuperación mediante SMTP de en
   await conEntorno(async entorno => {
     const { pool } = entorno;
     const correo = 'arranque.ficticia@example.test';
-    const smtp = await iniciarSmtpPrueba();
+    const certificado = crearCertificadoSmtpPrueba();
+    const smtp = await iniciarSmtpPrueba({ startTls: true, certificado });
     const puerto = await puertoLibre();
     const direccion = new URL(urlBase);
     direccion.searchParams.set('options', `-c search_path=${entorno.nombre},public`);
@@ -663,6 +800,7 @@ test('el arranque real entrega verificación y recuperación mediante SMTP de en
         SITE_ORIGIN: ORIGEN,
         MAIL_FROM: REMITENTE,
         SMTP_URL: smtp.url,
+        NODE_EXTRA_CA_CERTS: certificado.ruta,
         DATA_DIR: entorno.settings.dir,
         DATABASE_URL: direccion.href
       },
@@ -723,6 +861,7 @@ test('el arranque real entrega verificación y recuperación mediante SMTP de en
       }
       if (hijo.exitCode === null) hijo.kill('SIGKILL');
       await smtp.cerrar();
+      certificado.limpiar();
     }
   });
 });

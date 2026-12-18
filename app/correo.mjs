@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { appendFile, mkdir } from 'node:fs/promises';
-import { connect as conectarNet } from 'node:net';
+import { connect as conectarNet, isIP } from 'node:net';
 import { dirname } from 'node:path';
 import { connect as conectarTls } from 'node:tls';
 
@@ -120,7 +120,7 @@ async function leerRespuesta(lector) {
 
 function conectarSocket({ tls, socket, host, port, timeoutMs }) {
   return new Promise((resolve, reject) => {
-    const opciones = { host, port, servername: host };
+    const opciones = { host, port, ...(isIP(host) ? {} : { servername: host }) };
     const conexion = socket
       ? conectarTls({ ...opciones, socket })
       : tls ? conectarTls(opciones) : conectarNet(opciones);
@@ -200,7 +200,10 @@ export function crearTransporteSmtp(valor, { timeoutMs = 10_000 } = {}) {
       await esperarRespuesta(lector, [220], 'el saludo');
       escribir(socket, 'EHLO localhost');
       let capacidades = (await esperarRespuesta(lector, [250], 'EHLO')).texto.toUpperCase();
-      if (!tlsActivo && capacidades.includes('STARTTLS')) {
+      if (!tlsActivo) {
+        if (!capacidades.includes('STARTTLS')) {
+          throw new Error('El servidor SMTP no ofrece STARTTLS y la entrega requiere TLS.');
+        }
         escribir(socket, 'STARTTLS');
         await esperarRespuesta(lector, [220], 'STARTTLS');
         lector.quitar();

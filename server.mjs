@@ -157,10 +157,13 @@ export function createApp(settings = readSettings(), {
           const clave = createHash('sha256').update(correo).digest('hex');
           (verificacion ? limitVerificacionCuenta : limitRecuperacionCuenta)(clave);
         }
-        const resultado = verificacion
-          ? await solicitarVerificacion(obtenerPool(), { correo, adaptadorCorreo, ahora: clock() })
-          : await solicitarRecuperacion(obtenerPool(), { correo, adaptadorCorreo, ahora: clock() });
-        if (resultado.falloEntrega) console.error('No se pudo entregar un correo de ' + (verificacion ? 'verificación.' : 'recuperación.'));
+        const alFallarEntrega = () => console.error(
+          'No se pudo entregar un correo de ' + (verificacion ? 'verificación.' : 'recuperación.'));
+        if (verificacion) {
+          await solicitarVerificacion(obtenerPool(), { correo, adaptadorCorreo, ahora: clock(), alFallarEntrega });
+        } else {
+          await solicitarRecuperacion(obtenerPool(), { correo, adaptadorCorreo, ahora: clock(), alFallarEntrega });
+        }
         return json(res, 202, verificacion ? RESPUESTA_VERIFICACION : RESPUESTA_RECUPERACION);
       }
       if (path === '/api/verificacion/confirmar') {
