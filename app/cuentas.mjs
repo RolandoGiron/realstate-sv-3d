@@ -18,7 +18,10 @@ const argon2id = Object.freeze({
   tagLength: 32,
   saltLength: 16
 });
-const patronCorreo = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+// La parte local no admite punto inicial, final ni consecutivo; el dominio usa etiquetas válidas.
+const atomoLocal = "[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+";
+const etiquetaDominio = '[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?';
+const patronCorreo = new RegExp(`^${atomoLocal}(?:\\.${atomoLocal})*@(?:${etiquetaDominio}\\.)+${etiquetaDominio}$`);
 const patronHash = /^\$argon2id\$v=19\$m=(\d+),t=(\d+),p=(\d+)\$([A-Za-z0-9_-]{16,})\$([A-Za-z0-9_-]{16,})$/;
 
 export function normalizarCorreo(valor) {
@@ -26,7 +29,9 @@ export function normalizarCorreo(valor) {
 }
 
 export function esCorreoValido(correo) {
-  return typeof correo === 'string' && correo.length <= 254 && patronCorreo.test(correo);
+  if (typeof correo !== 'string' || correo.length > 254 || !patronCorreo.test(correo)) return false;
+  const arroba = correo.lastIndexOf('@');
+  return arroba > 0 && arroba <= 64;
 }
 
 export function validarRegistro(input) {
