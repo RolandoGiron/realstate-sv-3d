@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { canContinueReview, parseTracker, selectTask } from '../tools/opencode.mjs';
+import { canContinueReview, parseTracker, preservesOtherCards, selectTask } from '../tools/opencode.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const tracker = 'docs/tracker-plataforma-inmobiliaria.md';
@@ -67,6 +67,17 @@ test('una revisión reanudada exige registrar la reactivación y conserva la bas
   assert.equal(canContinueReview({state:'🟣 En revisión'}, {
     state:'🟣 En revisión', evidence:'Base abc · Revisión reiterada comprobada con el mismo SHA.'
   }), true);
+});
+
+test('la ficha activa puede aclararse y las fichas vecinas de su mismo archivo quedan protegidas', () => {
+  const guide = readFileSync(join(root, 'docs/opencode/01-cuentas-y-publicacion.md'), 'utf8').trimEnd();
+  const ownChange = guide.replace('Genera `casa.sqlite` ficticia', 'Genera `casa.sqlite` controlada y ficticia');
+  assert.notEqual(ownChange, guide);
+  assert.equal(preservesOtherCards(guide, ownChange, 't-009'), true);
+  const neighborChange = guide.replace('El formulario de la ficha captura interesados.',
+    'El formulario de la ficha captura otros interesados.');
+  assert.notEqual(neighborChange, guide);
+  assert.equal(preservesOtherCards(guide, neighborChange, 't-009'), false);
 });
 
 test('Git real y clientes simulados: una prueba fallida impide aprobar y la corrección conserva el diff original', t => {

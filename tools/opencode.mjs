@@ -79,6 +79,19 @@ export function canContinueReview(previous, current) {
       && current.evidence.includes('Revisión reiterada comprobada'));
 }
 
+function fueraDeLaFicha(guide, anchor) {
+  const marker = `<a id="${anchor}"></a>`;
+  const start = guide.indexOf(marker);
+  if (start < 0 || guide.indexOf(marker, start + marker.length) >= 0) return null;
+  const next = guide.indexOf('\n<a id="', start + marker.length);
+  return guide.slice(0, start) + (next < 0 ? '' : guide.slice(next));
+}
+
+export function preservesOtherCards(previous, current, anchor) {
+  const outsideBefore = fueraDeLaFicha(previous, anchor);
+  return outsideBefore !== null && outsideBefore === fueraDeLaFicha(current, anchor);
+}
+
 function run(program, args, options = {}) {
   const result = spawnSync(program, args, {
     cwd: root, encoding: 'utf8', windowsHide: true, maxBuffer: 8 * 1024 * 1024, ...options
@@ -169,9 +182,11 @@ function implementationBase(task, head) {
   const controls = ['AGENTS.md', '.opencode', 'tools/opencode.mjs', 'tools/casa.sh', 'tools/ensayo-postgres.sh',
     'tools/revision.schema.json', 'tests/opencode.test.mjs', 'tests/fixtures/clientes-opencode.mjs'];
   const taskGuide = 'docs/' + task.path;
-  const protectedDocs = git('diff','--name-only',parent,head,'--','docs/opencode').split('\n')
-    .filter(path => path && path !== taskGuide);
-  requireValue(!git('diff','--name-only',parent,head,'--',...controls) && !protectedDocs.length,
+  const changedGuides = git('diff','--name-only',parent,head,'--','docs/opencode').split('\n').filter(Boolean);
+  const onlyOwnGuide = changedGuides.every(path => path === taskGuide)
+    && (!changedGuides.includes(taskGuide) || preservesOtherCards(
+      git('show', parent + ':' + taskGuide), read(taskGuide).trimEnd(), task.id.toLowerCase()));
+  requireValue(!git('diff','--name-only',parent,head,'--',...controls) && onlyOwnGuide,
     'El ejecutor modificó controles del coordinador o fichas ajenas.');
   requireValue(git('log', '-1','--format=%P',head) === parent, 'Se esperaba un commit sin fusión.');
   const base = [states.fix,states.review,states.blocked].includes(old.state)
