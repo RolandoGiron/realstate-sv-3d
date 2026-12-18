@@ -20,6 +20,25 @@ import {
 } from './app/sesiones.mjs';
 import { openRecords, PublicError, saveEntry, slotsFor, validateEntry } from './app/registro.mjs';
 import { obtenerCasaPublica, vistaPublicaCasa } from './app/propiedades.mjs';
+import { directivasCspAlmacenamiento } from './app/almacenamiento.mjs';
+
+function politicaCsp(r2) {
+  const { connect, img, media } = directivasCspAlmacenamiento(r2);
+  const fuentes = origenes => ["'self'", ...new Set(origenes)].join(' ');
+  return [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self'",
+    `img-src ${fuentes(img)}`,
+    ...(media.length ? [`media-src ${fuentes(media)}`] : []),
+    `connect-src ${fuentes(connect)}`,
+    "font-src 'self'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "frame-ancestors 'none'",
+    "form-action 'self'"
+  ].join('; ');
+}
 
 const staticNames = new Map(['casa.css','casa.js','visor.js','registro.js','cuenta.js','sesion.js'].map(f => ['/' + f, join(root,'public',f)]));
 const mime = {'.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.png':'image/png'};
@@ -66,6 +85,7 @@ export function createApp(settings = readSettings(), {
 } = {}) {
   const db = openRecords(settings);
   const {house,media} = settings;
+  const csp = politicaCsp(settings.r2);
   const html = page(settings);
   const htmlRegistro = registroPage(settings);
   const htmlIngresar = ingresarPage(settings);
@@ -122,7 +142,7 @@ export function createApp(settings = readSettings(), {
     res.setHeader('X-Content-Type-Options','nosniff');
     res.setHeader('Referrer-Policy','strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy','xr-spatial-tracking=(self), camera=(), microphone=(), geolocation=()');
-    res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+    res.setHeader('Content-Security-Policy', csp);
     try {
       Object.defineProperty(req, 'contextoSesiones', {
         value: { obtenerPool, ahora: () => clock() },

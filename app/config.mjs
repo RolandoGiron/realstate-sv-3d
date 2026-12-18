@@ -2,6 +2,11 @@ import { readFileSync, statSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validarRemitente, validarUrlSmtp } from './correo.mjs';
+import {
+  hayConfiguracionR2,
+  leerConfiguracionAlmacenamiento,
+  resumenAlmacenamiento
+} from './almacenamiento.mjs';
 
 export const root = fileURLToPath(new URL('../', import.meta.url));
 export const zone = 'America/El_Salvador';
@@ -61,7 +66,12 @@ export function readSettings(env = process.env) {
   }
   if (smtpEntrada) validarUrlSmtp(smtpEntrada);
   const correoRemitente = validarRemitente(remitenteEntrada || 'Casa Abierta <no-responder@casa-abierta.test>');
-  return { house, media, port, origin:site.origin, host:env.HOST || '127.0.0.1', dir:resolve(root, env.DATA_DIR || 'data'), proxy:env.TRUST_CADDY === '1', correoRemitente, smtpUrl: smtpEntrada || '' };
+  // La muestra conserva sus fotos locales sin exigir R2. Si se declara alguna variable
+  // de almacenamiento, la configuración completa debe ser válida antes de arrancar.
+  const r2 = hayConfiguracionR2(env)
+    ? resumenAlmacenamiento(leerConfiguracionAlmacenamiento(env, { siteOrigin: site.origin }))
+    : null;
+  return { house, media, port, origin:site.origin, host:env.HOST || '127.0.0.1', dir:resolve(root, env.DATA_DIR || 'data'), proxy:env.TRUST_CADDY === '1', correoRemitente, smtpUrl: smtpEntrada || '', r2 };
 }
 
 export function consentText(house) {
