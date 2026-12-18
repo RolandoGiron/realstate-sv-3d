@@ -57,6 +57,32 @@ export function ingresarPage({house,origin}) {
 </body></html>`;
 }
 
+export function panelPage({house, origin, usuario}) {
+  const preview = house.demostracion ? 'Demostración · ' : '';
+  const titulo = usuario?.rol === 'administrador' ? 'Panel administrativo' : 'Panel de anunciante';
+  const verificacion = usuario?.correoVerificado
+    ? 'Tu correo electrónico está verificado.'
+    : 'Tu correo electrónico aún no está verificado.';
+  return `<!doctype html><html lang="es-SV"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${preview}${esc(titulo)} · Casa Abierta</title>
+<meta name="description" content="Panel privado de Casa Abierta.">
+<meta name="robots" content="noindex,nofollow">
+<link rel="stylesheet" href="/casa.css"></head><body>
+<a class="skip" href="#panel">Ir al panel</a>
+<header><div class="wrap top"><a class="brand" href="/"><i class="brand-mark" aria-hidden="true"></i>Casa Abierta</a>
+<nav aria-label="Navegación"><a href="/">Inicio</a><a href="/panel" aria-current="page">Panel</a></nav></div></header>
+<main class="contact" id="panel"><div class="wrap contact-grid">
+<div class="contact-copy"><p class="kicker">${house.demostracion ? 'Demostración · ' : ''}Panel privado</p>
+<h2>${esc(titulo)}</h2>
+<p>Sesión activa para el rol ${esc(usuario?.rol || 'anunciante')}.</p></div>
+<div class="card"><p>${esc(verificacion)}</p>
+<p class="fine">Desde aquí administrarás tus propiedades y tu perfil cuando completes los siguientes pasos.</p>
+<p><a href="/">Volver a la portada</a></p></div>
+</div></main><footer class="wrap"><span class="brand">Casa Abierta</span><span>${esc(origin)} · Panel privado</span></footer>
+</body></html>`;
+}
+
 function cuentaPage({title, kicker, heading, copy, form, origin}) {
   return `<!doctype html><html lang="es-SV"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">

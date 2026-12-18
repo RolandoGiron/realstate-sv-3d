@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { isIP } from 'node:net';
 import { createHash } from 'node:crypto';
 import { readSettings, root } from './app/config.mjs';
-import { page, registroPage, ingresarPage, verificacionPage, recuperacionPage } from './app/pagina.mjs';
+import { page, registroPage, ingresarPage, verificacionPage, recuperacionPage, panelPage } from './app/pagina.mjs';
 import { crearAdaptadorCorreo, crearTransporteSmtp, crearTransporteArchivo } from './app/correo.mjs';
 import { createPool, databaseUrl } from './app/db.mjs';
 import {
@@ -154,6 +154,13 @@ export function createApp(settings = readSettings(), {
         if (path === '/') { res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-cache'}); return res.end(req.method === 'HEAD' ? undefined : html); }
         if (path === '/registro') { res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-cache'}); return res.end(req.method === 'HEAD' ? undefined : htmlRegistro); }
         if (path === '/ingresar') { res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-cache'}); return res.end(req.method === 'HEAD' ? undefined : htmlIngresar); }
+        if (path === '/panel') {
+          const usuario = await usuarioDeSesion(req);
+          if (!usuario) throw new PublicError(401, 'Inicia sesión para continuar.');
+          const documento = panelPage({...settings, usuario});
+          res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
+          return res.end(req.method === 'HEAD' ? undefined : documento);
+        }
         if (path === '/verificar' || path === '/recuperar') {
           const token = url.searchParams.get('token') || '';
           const documento = path === '/verificar'

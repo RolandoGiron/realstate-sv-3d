@@ -433,6 +433,62 @@ test('cerrar sesión revoca en servidor, expira la cookie y rechaza su reutiliza
   });
 });
 
+test('el panel privado exige sesión y pierde acceso al revocar o rotar la cookie', {
+  skip: sinBase ? pendiente : false
+}, async () => {
+  await conEntorno(async entorno => {
+    const { login, cerrar } = entorno;
+    const cuenta = await registrar(entorno, 'panel.ficticio@example.test');
+
+    const sinSesion = await entorno.request('/panel');
+    assert.equal(sinSesion.status, 401);
+    assert.deepEqual(await sinSesion.json(), { error: 'Inicia sesión para continuar.' });
+
+    const ingreso = await login(cuenta.correo, CLAVE, { ip: '203.0.113.35' });
+    assert.equal(ingreso.status, 200);
+    const setCookie = ingreso.headers.get('set-cookie');
+    const cookie = cabeceraCookie(setCookie);
+    const cuerpo = await ingreso.json();
+
+    const panel = await entorno.request('/panel', { headers: { cookie } });
+    assert.equal(panel.status, 200);
+    assert.match(panel.headers.get('content-type'), /^text\/html; charset=utf-8/);
+    assert.equal(panel.headers.get('cache-control'), 'no-store');
+    const html = await panel.text();
+    assert.match(html, /Panel de anunciante/);
+    assert.match(html, /Sesión activa para el rol anunciante/);
+    assert.match(html, /correo electrónico aún no está verificado/);
+    assert.equal(html.includes(valorCookie(setCookie)), false);
+    assert.equal(html.includes(cuerpo.csrfToken), false);
+
+    const head = await entorno.request('/panel', { method: 'HEAD', headers: { cookie } });
+    assert.equal(head.status, 200);
+    assert.equal(await head.text(), '');
+
+    const salida = await cerrar({ cookie, csrf: cuerpo.csrfToken, ip: '203.0.113.36' });
+    assert.equal(salida.status, 200);
+    await salida.text();
+    const revocada = await entorno.request('/panel', { headers: { cookie } });
+    assert.equal(revocada.status, 401);
+    assert.deepEqual(await revocada.json(), { error: 'Inicia sesión para continuar.' });
+    assert.equal((await entorno.request('/panel', { headers: { cookie } })).headers.get('cache-control'), 'no-store');
+
+    const segundo = await login(cuenta.correo, CLAVE, { ip: '203.0.113.37' });
+    assert.equal(segundo.status, 200);
+    const cookieSegunda = cabeceraCookie(segundo.headers.get('set-cookie'));
+    assert.equal((await entorno.request('/panel', { headers: { cookie: cookieSegunda } })).status, 200);
+    const rotado = await login(cuenta.correo, CLAVE, {
+      ip: '203.0.113.38', headers: { cookie: cookieSegunda }
+    });
+    assert.equal(rotado.status, 200);
+    const cookieRotada = cabeceraCookie(rotado.headers.get('set-cookie'));
+    const anterior = await entorno.request('/panel', { headers: { cookie: cookieSegunda } });
+    assert.equal(anterior.status, 401);
+    assert.deepEqual(await anterior.json(), { error: 'Inicia sesión para continuar.' });
+    assert.equal((await entorno.request('/panel', { headers: { cookie: cookieRotada } })).status, 200);
+  });
+});
+
 test('la sesión deja de ser válida al vencer su plazo', {
   skip: sinBase ? pendiente : false
 }, async () => {
