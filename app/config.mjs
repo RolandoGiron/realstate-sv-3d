@@ -1,6 +1,7 @@
 import { readFileSync, statSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { validarRemitente } from './correo.mjs';
 
 export const root = fileURLToPath(new URL('../', import.meta.url));
 export const zone = 'America/El_Salvador';
@@ -52,7 +53,10 @@ export function readSettings(env = process.env) {
     requireValue(minutes.every((m,i) => m + a.duracionMin <= 1440 && (!i || m >= minutes[i-1] + a.duracionMin)), 'Hay horarios superpuestos o fuera del día');
   }
   requireValue(Array.isArray(a.fechasBloqueadas) && a.fechasBloqueadas.every(d => /^\d{4}-\d{2}-\d{2}$/.test(d)), 'Revisa las fechas bloqueadas');
-  return { house, media, port, origin:site.origin, host:env.HOST || '127.0.0.1', dir:resolve(root, env.DATA_DIR || 'data'), proxy:env.TRUST_CADDY === '1' };
+  const remitenteEntrada = env.MAIL_FROM?.trim();
+  if (!house.demostracion) requireValue(Boolean(remitenteEntrada), 'Configura MAIL_FROM con el remitente de los correos.');
+  const correoRemitente = validarRemitente(remitenteEntrada || 'Casa Abierta <no-responder@casa-abierta.test>');
+  return { house, media, port, origin:site.origin, host:env.HOST || '127.0.0.1', dir:resolve(root, env.DATA_DIR || 'data'), proxy:env.TRUST_CADDY === '1', correoRemitente };
 }
 
 export function consentText(house) {

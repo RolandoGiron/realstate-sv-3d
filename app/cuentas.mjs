@@ -1,4 +1,4 @@
-import { argon2, randomBytes, timingSafeEqual } from 'node:crypto';
+import { argon2, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { PublicError } from './registro.mjs';
 
 // Registro gratuito de anunciantes. La contraseña nunca se guarda en claro: se codifica
@@ -10,6 +10,27 @@ export const PERMISOS_INICIALES_ANUNCIANTE = Object.freeze([
 export const RESPUESTA_REGISTRO = Object.freeze({
   mensaje: 'Hemos recibido tu solicitud. Si el correo puede registrarse, recibirás indicaciones para continuar.'
 });
+
+export const RESPUESTA_VERIFICACION = Object.freeze({
+  mensaje: 'Si el correo corresponde a una cuenta, recibirás un mensaje para verificarla.'
+});
+
+export const RESPUESTA_RECUPERACION = Object.freeze({
+  mensaje: 'Si el correo corresponde a una cuenta, recibirás un mensaje para restablecer la contraseña.'
+});
+
+export const PROPOSITOS_TOKEN = Object.freeze({
+  verificacion: 'verificacion',
+  recuperacion: 'recuperacion'
+});
+
+export const DURACION_TOKEN_MS = Object.freeze({
+  verificacion: 24 * 60 * 60 * 1000,
+  recuperacion: 60 * 60 * 1000
+});
+
+const ENLACE_INVALIDO = 'El enlace no es válido o ya venció.';
+const patronToken = /^[A-Za-z0-9_-]{32,128}$/;
 
 const argon2id = Object.freeze({
   memory: 19456, // KiB (19 MiB)
@@ -34,20 +55,24 @@ export function esCorreoValido(correo) {
   return arroba > 0 && arroba <= 64;
 }
 
+function validarContrasena(valor) {
+  if (typeof valor !== 'string' || valor.length === 0) {
+    throw new PublicError(422, 'Escribe una contraseña de entre 8 y 128 caracteres.');
+  }
+  const longitud = [...valor].length;
+  if (longitud < 8 || longitud > 128 || valor.includes('\u0000')) {
+    throw new PublicError(422, 'Escribe una contraseña de entre 8 y 128 caracteres.');
+  }
+  return valor;
+}
+
 export function validarRegistro(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new PublicError(422, 'Revisa los datos del registro.');
   }
   const correo = normalizarCorreo(input.correo);
   if (!esCorreoValido(correo)) throw new PublicError(422, 'Escribe un correo válido.');
-  const contrasena = input.contrasena ?? input['contraseña'];
-  if (typeof contrasena !== 'string' || contrasena.length === 0) {
-    throw new PublicError(422, 'Escribe una contraseña de entre 8 y 128 caracteres.');
-  }
-  const longitud = [...contrasena].length;
-  if (longitud < 8 || longitud > 128 || contrasena.includes('\u0000')) {
-    throw new PublicError(422, 'Escribe una contraseña de entre 8 y 128 caracteres.');
-  }
+  const contrasena = validarContrasena(input.contrasena ?? input['contraseña']);
   return { correo, contrasena };
 }
 
@@ -129,4 +154,152 @@ export async function registrarCuenta(pool, input) {
     [correo, hash, [...PERMISOS_INICIALES_ANUNCIANTE]]
   );
   return { creada: rows.length === 1 };
+}
+
+export function generarToken() {
+  return randomBytes(32).toString('base64url');
+}
+
+export function huellaToken(token) {
+  return createHash('sha256').update(token, 'utf8').digest('hex');
+}
+
+function fechaValida(valor) {
+  const fecha = valor instanceof Date ? new Date(valor.getTime()) : new Date(valor);
+  if (Number.isNaN(fecha.getTime())) throw new TypeError('La fecha del reloj no es válida.');
+  return fecha;
+}
+
+function validarSolicitudCorreo(input) {
+  const correo = normalizarCorreo(input?.correo);
+  if (!esCorreoValido(correo)) throw new PublicError(422, 'Escribe un correo válido.');
+  return correo;
+}
+
+function comprobarAdaptador(adaptadorCorreo, metodo) {
+  if (!adaptadorCorreo || typeof adaptadorCorreo[metodo] !== 'function') {
+    throw new TypeError('Falta un adaptador de correo configurado.');
+  }
+}
+
+async function emitirToken(pool, { cuenta, proposito, ahora, adaptadorCorreo }) {
+  const token = generarToken();
+  const huella = huellaToken(token);
+  const expira = new Date(ahora.getTime() + DURACION_TOKEN_MS[proposito]);
+  const { rows: [registro] } = await pool.query(
+    `INSERT INTO tokens_cuenta (cuenta_id, proposito, huella, creado_en, expira_en)
+     VALUES ($1, $2, $3, $4, $5)
+     RETURNING id`,
+    [cuenta.id, proposito, huella, ahora, expira]
+  );
+  try {
+    if (proposito === PROPOSITOS_TOKEN.verificacion) {
+      await adaptadorCorreo.enviarVerificacion({ para: cuenta.correo, token });
+    } else {
+      await adaptadorCorreo.enviarRecuperacion({ para: cuenta.correo, token });
+    }
+    return { enviado: true };
+  } catch {
+    // Si la entrega falla, el token no debe quedar utilizable aunque el enlace no haya llegado.
+    await pool.query(
+      'DELETE FROM tokens_cuenta WHERE id = $1 AND consumido_en IS NULL',
+      [registro.id]
+    ).catch(() => {});
+    return { enviado: false, falloEntrega: true };
+  }
+}
+
+export async function solicitarVerificacion(pool, { correo, adaptadorCorreo, ahora = new Date() } = {}) {
+  const direccion = validarSolicitudCorreo({ correo });
+  const momento = fechaValida(ahora);
+  comprobarAdaptador(adaptadorCorreo, 'enviarVerificacion');
+  const { rows: [cuenta] } = await pool.query(
+    'SELECT id, correo, correo_verificado_en FROM cuentas WHERE correo = $1',
+    [direccion]
+  );
+  if (!cuenta || cuenta.correo_verificado_en) return { enviado: false };
+  return emitirToken(pool, {
+    cuenta,
+    proposito: PROPOSITOS_TOKEN.verificacion,
+    ahora: momento,
+    adaptadorCorreo
+  });
+}
+
+export async function solicitarRecuperacion(pool, { correo, adaptadorCorreo, ahora = new Date() } = {}) {
+  const direccion = validarSolicitudCorreo({ correo });
+  const momento = fechaValida(ahora);
+  comprobarAdaptador(adaptadorCorreo, 'enviarRecuperacion');
+  const { rows: [cuenta] } = await pool.query(
+    'SELECT id, correo FROM cuentas WHERE correo = $1',
+    [direccion]
+  );
+  if (!cuenta) return { enviado: false };
+  return emitirToken(pool, {
+    cuenta,
+    proposito: PROPOSITOS_TOKEN.recuperacion,
+    ahora: momento,
+    adaptadorCorreo
+  });
+}
+
+function validarTokenEntrada(token) {
+  if (typeof token !== 'string' || !patronToken.test(token)) {
+    throw new PublicError(400, ENLACE_INVALIDO);
+  }
+  return token;
+}
+
+export async function confirmarVerificacion(pool, { token, ahora = new Date() } = {}) {
+  const valor = validarTokenEntrada(token);
+  const momento = fechaValida(ahora);
+  return pool.transaction(async q => {
+    const { rows } = await q(
+      `UPDATE tokens_cuenta
+       SET consumido_en = $2
+       WHERE huella = $1 AND proposito = 'verificacion'
+         AND consumido_en IS NULL AND expira_en > $2
+       RETURNING cuenta_id`,
+      [huellaToken(valor), momento]
+    );
+    if (rows.length !== 1) throw new PublicError(400, ENLACE_INVALIDO);
+    const { rows: [cuenta] } = await q(
+      `UPDATE cuentas
+       SET correo_verificado_en = COALESCE(correo_verificado_en, $2)
+       WHERE id = $1
+       RETURNING id, correo_verificado_en`,
+      [rows[0].cuenta_id, momento]
+    );
+    if (!cuenta) throw new PublicError(400, ENLACE_INVALIDO);
+    return { cuentaId: cuenta.id, correoVerificadoEn: cuenta.correo_verificado_en };
+  });
+}
+
+export async function confirmarRecuperacion(pool, { token, contrasena: entrada, ahora = new Date() } = {}) {
+  const valor = validarTokenEntrada(token);
+  const contrasena = validarContrasena(entrada);
+  const momento = fechaValida(ahora);
+  // Argon2id se calcula antes de abrir la transacción para no retener el bloqueo de fila.
+  const hash = await hashContrasena(contrasena);
+  return pool.transaction(async q => {
+    const { rows } = await q(
+      `UPDATE tokens_cuenta
+       SET consumido_en = $2
+       WHERE huella = $1 AND proposito = 'recuperacion'
+         AND consumido_en IS NULL AND expira_en > $2
+       RETURNING cuenta_id`,
+      [huellaToken(valor), momento]
+    );
+    if (rows.length !== 1) throw new PublicError(400, ENLACE_INVALIDO);
+    const { rows: [cuenta] } = await q(
+      `UPDATE cuentas
+       SET contrasena_hash = $2,
+           version_sesiones = version_sesiones + 1
+       WHERE id = $1
+       RETURNING id, version_sesiones`,
+      [rows[0].cuenta_id, hash]
+    );
+    if (!cuenta) throw new PublicError(400, ENLACE_INVALIDO);
+    return { cuentaId: cuenta.id, versionSesiones: cuenta.version_sesiones };
+  });
 }

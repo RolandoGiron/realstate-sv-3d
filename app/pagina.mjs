@@ -29,6 +29,76 @@ export function registroPage({house,origin}) {
 </body></html>`;
 }
 
+function cuentaPage({title, kicker, heading, copy, form, origin}) {
+  return `<!doctype html><html lang="es-SV"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(title)} · Casa Abierta</title>
+<meta name="robots" content="noindex,nofollow">
+<link rel="stylesheet" href="/casa.css"><script type="module" src="/cuenta.js"></script></head><body>
+<a class="skip" href="#cuenta-form">Ir al formulario</a>
+<header><div class="wrap top"><a class="brand" href="/"><i class="brand-mark" aria-hidden="true"></i>Casa Abierta</a>
+<nav aria-label="Navegación"><a href="/">Inicio</a><a href="/registro">Registro</a></nav></div></header>
+<main class="contact" id="cuenta-form"><div class="wrap contact-grid">
+<div class="contact-copy"><p class="kicker">${esc(kicker)}</p><h2>${esc(heading)}</h2>
+<p>${esc(copy)}</p></div>
+<div class="card">${form}
+<noscript><p>Activa JavaScript para completar este paso.</p></noscript>
+</div>
+</div></main><footer class="wrap"><span class="brand">Casa Abierta</span><span>${esc(origin)} · Cuenta</span></footer>
+</body></html>`;
+}
+
+export function verificacionPage({house, origin, token = ''}) {
+  const conToken = typeof token === 'string' && token.length > 0;
+  const form = conToken
+    ? `<form id="verificacion" method="post" action="/api/verificacion/confirmar" data-api="/api/verificacion/confirmar" data-limpiar="1">
+<input type="hidden" name="token" value="${esc(token)}">
+<button class="button primary" type="submit">Confirmar mi correo</button>
+<p id="cuenta-msg" role="status" aria-live="polite"></p>
+</form>`
+    : `<form id="verificacion" method="post" action="/api/verificacion/solicitar" data-api="/api/verificacion/solicitar">
+<label class="field">Correo electrónico<input type="email" name="correo" autocomplete="email" required maxlength="254" placeholder="persona@ejemplo.test"></label>
+<button class="button primary" type="submit">Enviar enlace de verificación</button>
+<p id="cuenta-msg" role="status" aria-live="polite"></p>
+</form>`;
+  return cuentaPage({
+    title: 'Verificar correo',
+    kicker: house.demostracion ? 'Demostración · Verificación' : 'Verificación',
+    heading: conToken ? 'Confirma tu correo electrónico.' : 'Pide un enlace para verificar tu correo.',
+    copy: conToken
+      ? 'Este paso confirma el correo de tu cuenta. El enlace solo funciona una vez y caduca a las 24 horas.'
+      : 'Escribe el correo de tu cuenta y te enviaremos un enlace si está registrado.',
+    form,
+    origin
+  });
+}
+
+export function recuperacionPage({house, origin, token = ''}) {
+  const conToken = typeof token === 'string' && token.length > 0;
+  const form = conToken
+    ? `<form id="recuperacion" method="post" action="/api/recuperacion/confirmar" data-api="/api/recuperacion/confirmar" data-limpiar="1">
+<input type="hidden" name="token" value="${esc(token)}">
+<label class="field">Nueva contraseña<input type="password" name="contrasena" autocomplete="new-password" required minlength="8" maxlength="128" placeholder="Mínimo 8 caracteres"></label>
+<button class="button primary" type="submit">Guardar nueva contraseña</button>
+<p id="cuenta-msg" role="status" aria-live="polite"></p>
+</form>`
+    : `<form id="recuperacion" method="post" action="/api/recuperacion/solicitar" data-api="/api/recuperacion/solicitar">
+<label class="field">Correo electrónico<input type="email" name="correo" autocomplete="email" required maxlength="254" placeholder="persona@ejemplo.test"></label>
+<button class="button primary" type="submit">Enviar enlace de recuperación</button>
+<p id="cuenta-msg" role="status" aria-live="polite"></p>
+</form>`;
+  return cuentaPage({
+    title: 'Recuperar contraseña',
+    kicker: house.demostracion ? 'Demostración · Recuperación' : 'Recuperación',
+    heading: conToken ? 'Elige una nueva contraseña.' : 'Recupera el acceso a tu cuenta.',
+    copy: conToken
+      ? 'Al guardar la nueva contraseña se cerrarán las sesiones anteriores. El enlace solo funciona una vez y caduca a la hora.'
+      : 'Escribe el correo de tu cuenta y te enviaremos un enlace si está registrado.',
+    form,
+    origin
+  });
+}
+
 export function page({house,origin}) {
   const title = esc(house.titulo);
   const preview = house.demostracion ? 'Demostración · ' : '';

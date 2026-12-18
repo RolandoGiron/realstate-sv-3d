@@ -5,12 +5,18 @@ import { pathToFileURL } from 'node:url';
 import { isIP } from 'node:net';
 import { createHash } from 'node:crypto';
 import { readSettings, root } from './app/config.mjs';
-import { page, registroPage } from './app/pagina.mjs';
+import { page, registroPage, verificacionPage, recuperacionPage } from './app/pagina.mjs';
+import { crearAdaptadorCorreo } from './app/correo.mjs';
 import { createPool, databaseUrl } from './app/db.mjs';
-import { normalizarCorreo, esCorreoValido, registrarCuenta, RESPUESTA_REGISTRO } from './app/cuentas.mjs';
+import {
+  normalizarCorreo, esCorreoValido, registrarCuenta,
+  solicitarVerificacion, confirmarVerificacion,
+  solicitarRecuperacion, confirmarRecuperacion,
+  RESPUESTA_REGISTRO, RESPUESTA_VERIFICACION, RESPUESTA_RECUPERACION
+} from './app/cuentas.mjs';
 import { openRecords, PublicError, saveEntry, slotsFor, validateEntry } from './app/registro.mjs';
 
-const staticNames = new Map(['casa.css','casa.js','visor.js','registro.js'].map(f => ['/' + f, join(root,'public',f)]));
+const staticNames = new Map(['casa.css','casa.js','visor.js','registro.js','cuenta.js'].map(f => ['/' + f, join(root,'public',f)]));
 const mime = {'.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.png':'image/png'};
 const privateHeaders = {'Cache-Control':'no-store'};
 function json(res,status,data) {
@@ -47,14 +53,27 @@ function rateLimit({max = 12, message = 'Hay varias solicitudes recientes. Inten
   };
 }
 
-export function createApp(settings = readSettings(), {clock = () => new Date(), cuentasPool = null} = {}) {
+export function createApp(settings = readSettings(), {
+  clock = () => new Date(),
+  cuentasPool = null,
+  correo = null,
+  transporteCorreo = null
+} = {}) {
   const db = openRecords(settings);
   const {house,media} = settings;
   const html = page(settings);
   const htmlRegistro = registroPage(settings);
+  const adaptadorCorreo = correo || crearAdaptadorCorreo({
+    remitente: settings.correoRemitente,
+    origen: settings.origin,
+    transporte: transporteCorreo || (async () => { throw new Error('El envío de correo no está configurado.'); })
+  });
   const limit = rateLimit();
   const limitRegistroOrigen = rateLimit({max: 10, message: 'Hay varios intentos de registro. Intenta de nuevo en 15 minutos.'});
   const limitRegistroCuenta = rateLimit({max: 5, message: 'Hay varios intentos de registro. Intenta de nuevo en 15 minutos.'});
+  const limitCorreoOrigen = rateLimit({max: 20, message: 'Hay varias solicitudes recientes. Intenta en 15 minutos.'});
+  const limitVerificacionCuenta = rateLimit({max: 3, message: 'Ya pediste varios correos de verificación. Intenta de nuevo en 15 minutos.'});
+  const limitRecuperacionCuenta = rateLimit({max: 3, message: 'Ya pediste varios correos de recuperación. Intenta de nuevo en 15 minutos.'});
   let pool = cuentasPool;
   let poolPropio = false;
   function obtenerPool() {
@@ -73,10 +92,20 @@ export function createApp(settings = readSettings(), {clock = () => new Date(), 
     res.setHeader('Permissions-Policy','xr-spatial-tracking=(self), camera=(), microphone=(), geolocation=()');
     res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     try {
-      const path = new URL(req.url,settings.origin).pathname;
+      const url = new URL(req.url,settings.origin);
+      const path = url.pathname;
       if (req.method === 'GET' || req.method === 'HEAD') {
         if (path === '/') { res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-cache'}); return res.end(req.method === 'HEAD' ? undefined : html); }
         if (path === '/registro') { res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-cache'}); return res.end(req.method === 'HEAD' ? undefined : htmlRegistro); }
+        if (path === '/verificar' || path === '/recuperar') {
+          const token = url.searchParams.get('token') || '';
+          const documento = path === '/verificar'
+            ? verificacionPage({...settings, token})
+            : recuperacionPage({...settings, token});
+          res.setHeader('Referrer-Policy','no-referrer');
+          res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
+          return res.end(req.method === 'HEAD' ? undefined : documento);
+        }
         if (path === '/salud') return json(res,200,{estado:'ok'});
         if (path === '/api/horarios') return json(res,200,{zona:'America/El_Salvador', duracion:house.visitas.duracionMin, horarios:slotsFor(db,house,clock())});
         if (path === '/api/recorrido') return json(res,200,{ambientes:house.ambientes});
@@ -88,11 +117,17 @@ export function createApp(settings = readSettings(), {clock = () => new Date(), 
         createReadStream(file).on('error',()=>res.destroy()).pipe(res);
         return;
       }
-      if (req.method !== 'POST' || !['/api/solicitudes','/api/registro'].includes(path)) throw new PublicError(404,'Página no encontrada.');
+      const postRoutes = ['/api/solicitudes','/api/registro','/api/verificacion/solicitar','/api/verificacion/confirmar','/api/recuperacion/solicitar','/api/recuperacion/confirmar'];
+      if (req.method !== 'POST' || !postRoutes.includes(path)) throw new PublicError(404,'Página no encontrada.');
       const origin = req.headers.origin;
       const localDev = house.demostracion && settings.origin.startsWith('http://') && origin && /^http:\/\/(?:localhost|127\.0\.0\.1)(:\d{1,5})?$/.test(origin) && new URL(origin).host === req.headers.host;
       if ((origin && origin !== settings.origin && !localDev) || req.headers['sec-fetch-site'] === 'cross-site') {
-        throw new PublicError(403, path === '/api/registro' ? 'Abre el registro desde esta página.' : 'Abre el formulario desde la ficha de la casa.');
+        const mensaje = path === '/api/registro'
+          ? 'Abre el registro desde esta página.'
+          : path.startsWith('/api/verificacion') || path.startsWith('/api/recuperacion')
+            ? 'Abre el enlace desde esta página.'
+            : 'Abre el formulario desde la ficha de la casa.';
+        throw new PublicError(403, mensaje);
       }
       const peer = settings.proxy && isIP(req.headers['x-real-ip'] || '') ? req.headers['x-real-ip'] : req.socket.remoteAddress;
       if (path === '/api/registro') {
@@ -104,6 +139,37 @@ export function createApp(settings = readSettings(), {clock = () => new Date(), 
         }
         await registrarCuenta(obtenerPool(), input);
         return json(res, 202, RESPUESTA_REGISTRO);
+      }
+      if (path === '/api/verificacion/solicitar' || path === '/api/recuperacion/solicitar') {
+        limitCorreoOrigen(peer);
+        const input = await body(req);
+        const correo = normalizarCorreo(input?.correo);
+        const verificacion = path === '/api/verificacion/solicitar';
+        if (esCorreoValido(correo)) {
+          const clave = createHash('sha256').update(correo).digest('hex');
+          (verificacion ? limitVerificacionCuenta : limitRecuperacionCuenta)(clave);
+        }
+        const resultado = verificacion
+          ? await solicitarVerificacion(obtenerPool(), { correo, adaptadorCorreo, ahora: clock() })
+          : await solicitarRecuperacion(obtenerPool(), { correo, adaptadorCorreo, ahora: clock() });
+        if (resultado.falloEntrega) console.error('No se pudo entregar un correo de ' + (verificacion ? 'verificación.' : 'recuperación.'));
+        return json(res, 202, verificacion ? RESPUESTA_VERIFICACION : RESPUESTA_RECUPERACION);
+      }
+      if (path === '/api/verificacion/confirmar') {
+        limitCorreoOrigen(peer);
+        const input = await body(req);
+        await confirmarVerificacion(obtenerPool(), { token: input?.token, ahora: clock() });
+        return json(res, 200, { mensaje: 'Correo verificado.' });
+      }
+      if (path === '/api/recuperacion/confirmar') {
+        limitCorreoOrigen(peer);
+        const input = await body(req);
+        await confirmarRecuperacion(obtenerPool(), {
+          token: input?.token,
+          contrasena: input?.contrasena ?? input?.['contraseña'],
+          ahora: clock()
+        });
+        return json(res, 200, { mensaje: 'Contraseña actualizada. Inicia sesión de nuevo.' });
       }
       limit(peer);
       const entry = validateEntry(await body(req));
