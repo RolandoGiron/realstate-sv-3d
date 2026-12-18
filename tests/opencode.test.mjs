@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { canReviewAfterBlock, parseTracker, selectTask } from '../tools/opencode.mjs';
+import { canContinueReview, parseTracker, selectTask } from '../tools/opencode.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const tracker = 'docs/tracker-plataforma-inmobiliaria.md';
@@ -54,16 +54,19 @@ test('solo se despachan tareas pendientes con requisitos aprobados', () => {
   assert.throws(() => selectTask(tasks), /más de una tarea activa/);
 });
 
-test('una tarea bloqueada vuelve a revisión solo con evidencia explícita de reactivación', () => {
-  assert.equal(canReviewAfterBlock({state:'🔴 Bloqueada'}, {
+test('una revisión reanudada exige registrar la reactivación y conserva la base', () => {
+  assert.equal(canContinueReview({state:'🔴 Bloqueada'}, {
     state:'🟣 En revisión', evidence:'Base abc · Reactivación comprobada con la prueba pendiente.'
   }), true);
-  assert.equal(canReviewAfterBlock({state:'🔴 Bloqueada'}, {
+  assert.equal(canContinueReview({state:'🔴 Bloqueada'}, {
     state:'🟣 En revisión', evidence:'Base abc · Pruebas locales aprobadas.'
   }), false);
-  assert.equal(canReviewAfterBlock({state:'🟠 Correcciones'}, {
+  assert.equal(canContinueReview({state:'🟠 Correcciones'}, {
     state:'🟣 En revisión', evidence:'Base abc · Reactivación comprobada.'
   }), false);
+  assert.equal(canContinueReview({state:'🟣 En revisión'}, {
+    state:'🟣 En revisión', evidence:'Base abc · Revisión reiterada comprobada con el mismo SHA.'
+  }), true);
 });
 
 test('Git real y clientes simulados: una prueba fallida impide aprobar y la corrección conserva el diff original', t => {

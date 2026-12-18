@@ -75,10 +75,10 @@ En cada ficha, comprueba un caso válido y los errores que deben rechazar o reve
 
 ## Revisión de cada commit
 
-1. El ejecutor comprueba el SHA de partida. Entrega un único commit local con asunto `T-XXX: descripción`, tests y cambios en las columnas Estado y Evidencia de su fila. Adjunta fecha, modelo, resultados y evidencia de aceptación. La fila queda **En revisión** o **Bloqueada**.
+1. El ejecutor comprueba el SHA de partida. Puede concretar la preparación de la ficha que tiene asignada sin cambiar sus condiciones de salida. Entrega un único commit local con asunto `T-XXX: descripción`, tests y cambios en las columnas Estado y Evidencia de su fila. Adjunta fecha, modelo, resultados y evidencia de aceptación. La fila queda **En revisión** o **Bloqueada**.
 2. El coordinador verifica el commit, limita la edición del tracker a la propia fila, comprueba el diff y vuelve a ejecutar las pruebas del piloto, las del coordinador y la prueba técnica de la tarea. T-062 es una decisión comercial documentada.
 3. Codex lee el diff acumulado desde la base original, incluso después de varias correcciones. Examina el contrato, los casos de fallo y las pruebas externas. El programa recibe un dictamen estructurado, comprueba que el SHA siga vigente y crea un segundo commit local que solo registra la revisión. Una prueba fallida impide la aprobación.
-4. **Aprobada** habilita dependencias. **Correcciones** da prioridad a la misma tarea con los hallazgos. **Bloqueada** exige resolver la causa y registrar evidencia explícita de reactivación antes de volver a revisión. **Planificada** se habilita cambiando la fila a **Pendiente** cuando se decida iniciar esa fase. T-058 requiere además una decisión favorable de T-057.
+4. **Aprobada** habilita dependencias. **Correcciones** da prioridad a la misma tarea con los hallazgos. **Bloqueada** exige resolver la causa y registrar evidencia explícita de reactivación antes de volver a revisión. Si se interrumpe una revisión, conserva la base original y anota que se reanuda. **Planificada** se habilita cambiando la fila a **Pendiente** cuando se decida iniciar esa fase. T-058 requiere además una decisión favorable de T-057.
 
 El ciclo se activa al usar `/casa` o el comando de terminal. Para revisar una entrega hecha por otra vía, trae el commit a la rama y usa `revisar` con la fila en revisión y el asunto acordado. Los commits de ejecución y revisión quedan locales hasta que se publiquen. Después de comprobarlos, `git push origin mvp-propia` comparte el avance en GitHub.
 

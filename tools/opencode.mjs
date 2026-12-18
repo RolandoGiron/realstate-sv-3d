@@ -72,9 +72,11 @@ export function selectTask(tasks, id) {
   return task;
 }
 
-export function canReviewAfterBlock(previous, current) {
-  return previous?.state === states.blocked && current?.state === states.review
-    && current.evidence.includes('Reactivación comprobada');
+export function canContinueReview(previous, current) {
+  return (previous?.state === states.blocked && current?.state === states.review
+    && current.evidence.includes('Reactivación comprobada'))
+    || (previous?.state === states.review && current?.state === states.review
+      && current.evidence.includes('Revisión reiterada comprobada'));
 }
 
 function run(program, args, options = {}) {
@@ -158,17 +160,22 @@ function implementationBase(task, head) {
     `El último commit debe empezar por «${task.id}: ». Verifica la rama y el SHA.`);
   const previous = git('show', parent + ':' + tracker).replaceAll('\r\n','\n');
   const old = parseTracker(previous).get(task.id);
-  requireValue(old && ([states.pending,states.fix,states.active].includes(old.state) || canReviewAfterBlock(old, task)) &&
+  requireValue(old && ([states.pending,states.fix,states.active].includes(old.state) || canContinueReview(old, task)) &&
     [states.review, states.blocked].includes(task.state) && task.evidence !== '—', 'Falta la transición a revisión o la evidencia.');
   const current = git('show', head + ':' + tracker).replaceAll('\r\n','\n');
   requireValue(previous.replace(old.line, () => task.line) === current &&
     old.cells.slice(0,5).join('|') === task.cells.slice(0,5).join('|') && old.criterion === task.criterion,
     'El commit del ejecutor debe cambiar solo el estado y la evidencia de su propia fila.');
-  const controls = ['AGENTS.md', '.opencode', 'tools/opencode.mjs', 'tools/casa.sh', 'tools/revision.schema.json',
-    'tests/opencode.test.mjs', 'tests/fixtures/clientes-opencode.mjs', 'docs/opencode'];
-  requireValue(!git('diff','--name-only',parent,head,'--',...controls), 'El ejecutor modificó los controles de coordinación.');
+  const controls = ['AGENTS.md', '.opencode', 'tools/opencode.mjs', 'tools/casa.sh', 'tools/ensayo-postgres.sh',
+    'tools/revision.schema.json', 'tests/opencode.test.mjs', 'tests/fixtures/clientes-opencode.mjs'];
+  const taskGuide = 'docs/' + task.path;
+  const protectedDocs = git('diff','--name-only',parent,head,'--','docs/opencode').split('\n')
+    .filter(path => path && path !== taskGuide);
+  requireValue(!git('diff','--name-only',parent,head,'--',...controls) && !protectedDocs.length,
+    'El ejecutor modificó controles del coordinador o fichas ajenas.');
   requireValue(git('log', '-1','--format=%P',head) === parent, 'Se esperaba un commit sin fusión.');
-  const base = old.state === states.fix ? old.evidence.match(/Base ([a-f0-9]{40})\b/)?.[1] : parent;
+  const base = [states.fix,states.review,states.blocked].includes(old.state)
+    ? old.evidence.match(/Base ([a-f0-9]{40})\b/)?.[1] : parent;
   requireValue(base, 'Falta la base original de la corrección en el tracker anterior.');
   git('merge-base','--is-ancestor',base,head);
   return base;
