@@ -12,6 +12,7 @@ import { once } from 'node:events';
 import { Readable, Writable } from 'node:stream';
 import { createPool } from '../app/db.mjs';
 import { readSettings } from '../app/config.mjs';
+import { fromSlot } from '../app/agenda.mjs';
 import { openRecords } from '../app/registro.mjs';
 import {
   CAMPOS_PUBLICOS_CASA,
@@ -159,6 +160,50 @@ async function rechazar404(promesa) {
   await assert.rejects(promesa, error => {
     assert.equal(error.status, 404);
     return true;
+  });
+}
+
+// Reproduce la importación de T-009 en la base f63ba21: inserta consultas y citas en una
+// transacción, pero no crea ni escribe importaciones_piloto. Con cero filas no deja rastro.
+async function importarLegadoF63ba21(db, { esquema, casaId, responsableId, filas = registros }) {
+  const prefix = '"' + esquema + '".';
+  return db.transaction(async query => {
+    const { rows: casas } = await query(
+      `SELECT cuenta_id FROM ${prefix}casas WHERE id = $1::uuid`, [casaId]);
+    const { rows: responsables } = await query(
+      `SELECT cuenta_id FROM ${prefix}responsables WHERE id = $1::uuid`, [responsableId]);
+    if (!casas.length || !responsables.length || casas[0].cuenta_id !== responsables[0].cuenta_id) {
+      throw new Error('La casa y el responsable deben existir y pertenecer a la misma cuenta.');
+    }
+    for (const record of filas) {
+      await query(`INSERT INTO ${prefix}consultas
+        (id, solicitud, casa_id, responsable_id, huella, tipo, nombre, correo, movil,
+         consentimiento, aviso, fuente, medio, campana, contenido, creado_en)
+        VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7, $8, $9,
+          $10, $11, $12, $13, $14, $15, $16::timestamptz)`,
+      [record.referencia, record.solicitud, casaId, responsableId, record.huella, record.tipo,
+        record.nombre, record.correo, record.movil, record.consentimiento, record.aviso,
+        record.fuente, record.medio, record.campana, record.contenido, record.creado]);
+      if (record.tipo === 'visita') {
+        await query(`INSERT INTO ${prefix}citas
+          (consulta_id, casa_id, responsable_id, inicio, fin, estado, cancelada_en, creado_en)
+          VALUES ($1::uuid, $2::uuid, $3::uuid, $4::timestamptz,
+            $4::timestamptz + ($5 * interval '1 minute'), $6,
+            CASE WHEN $6 = 'cancelada' THEN '-infinity'::timestamptz ELSE NULL END,
+            $7::timestamptz)`,
+        [record.referencia, casaId, responsableId, fromSlot(record.horario).toISOString(),
+          record.duracion, record.estado, record.creado]);
+      }
+    }
+    return {
+      leidos: filas.length,
+      importados: filas.length,
+      existentes: 0,
+      estados: filas.reduce((counts, record) => {
+        counts[record.estado]++;
+        return counts;
+      }, { pendiente: 0, reservada: 0, cancelada: 0 })
+    };
   });
 }
 
@@ -457,12 +502,15 @@ test('importación del piloto antes de la migración: 006 vincula versión inici
     const casa = await insertarCasa(db, cuenta, 'Casa importada ficticia');
     const casaPrivada = await insertarCasa(db, cuenta, 'Casa preexistente no importada');
 
-    const primera = await importarPiloto(db, {
-      respaldo, casaId: casa.id, responsableId: responsable, esquema: nombre
+    const primera = await importarLegadoF63ba21(db, {
+      esquema: nombre, casaId: casa.id, responsableId: responsable
     });
     assert.deepEqual(primera, {
       leidos: 2, importados: 2, existentes: 0, estados: { pendiente: 1, reservada: 1, cancelada: 0 }
     });
+    const { rows: [{ tabla: tablaPrevia }] } = await db.query(
+      "SELECT to_regclass('importaciones_piloto') AS tabla");
+    assert.equal(tablaPrevia, null, 'La importación legada de f63ba21 no crea la tabla de marcas');
     const { rows: consultasAntes } = await db.query(
       `SELECT id::text, solicitud::text, casa_id::text, responsable_id::text,
               huella, tipo, nombre, correo, movil, consentimiento, aviso, fuente, medio, campana, contenido
@@ -573,7 +621,7 @@ test('importación del piloto antes de la migración: 006 vincula versión inici
     assert.equal((await db.query(
       'SELECT responsable_id::text FROM versiones_anuncio WHERE id = $1', [version.id]
     )).rows[0].responsable_id, responsable);
-    t.diagnostic('Orden T-009→T-015: migración 006 aplicada sobre 2 consultas y 1 cita importadas; versión inicial aprobada enlazada al responsable importado, 2 consultas vinculadas y 0 campos o referencias perdidas; casa preexistente no importada permanece en borrador privado con GET 404; repetición 0 nuevos y 2 existentes.');
+    t.diagnostic('Orden T-009→T-015 con importación legada f63ba21 sin tabla de marcas: migración 006 aplicada sobre 2 consultas y 1 cita importadas; versión inicial aprobada enlazada al responsable importado, 2 consultas vinculadas y 0 campos o referencias perdidas; casa preexistente no importada permanece en borrador privado con GET 404; repetición 0 nuevos y 2 existentes.');
   }, { soloBaseline: true });
 });
 
@@ -748,4 +796,50 @@ test('la importación con respaldo vacío registra la ficha importada en ambos �
   });
 
   t.diagnostic('Respaldo vacío con 0 registros: ambos órdenes registraron la importación, aprobaron y publicaron la ficha importada con el responsable indicado (segundo de la cuenta) y 0 consultas.');
+});
+
+test('la transición desde la importación legada de f63ba21 con respaldo vacío conserva la ficha', {
+  skip: sinBase ? pendiente : false
+}, async t => {
+  await conEsquema(async ({ nombre, db, completar }) => {
+    const cuenta = await insertarCuenta(db, nombre);
+    const responsable = await insertarResponsable(db, cuenta, 'Responsable Legado Vacio');
+    const casa = await insertarCasa(db, cuenta, 'Casa importada vacia legada');
+
+    const legada = await importarLegadoF63ba21(db, {
+      esquema: nombre, casaId: casa.id, responsableId: responsable, filas: []
+    });
+    assert.deepEqual(legada, {
+      leidos: 0, importados: 0, existentes: 0, estados: { pendiente: 0, reservada: 0, cancelada: 0 }
+    });
+    const { rows: [{ tabla: tablaPrevia }] } = await db.query(
+      "SELECT to_regclass('importaciones_piloto') AS tabla");
+    assert.equal(tablaPrevia, null, 'La importación legada de f63ba21 no deja tabla de marcas');
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM consultas')).rows[0].n, 0);
+
+    const aplicada = await completar();
+    assert.deepEqual(aplicada.aplicadas, [6]);
+    const { rows: [marca] } = await db.query(
+      `SELECT casa_id::text, cuenta_id::text, responsable_id::text
+       FROM importaciones_piloto WHERE casa_id = $1`, [casa.id]
+    );
+    assert.deepEqual(marca, { casa_id: casa.id, cuenta_id: cuenta, responsable_id: responsable });
+    const { rows: [anuncio] } = await db.query(
+      'SELECT version_aprobada_id::text, disponible FROM anuncios WHERE casa_id = $1', [casa.id]
+    );
+    const { rows: [version] } = await db.query(
+      `SELECT id::text, estado, responsable_id::text
+       FROM versiones_anuncio WHERE casa_id = $1 AND numero = 1`, [casa.id]
+    );
+    assert.equal(anuncio.disponible, true);
+    assert.equal(anuncio.version_aprobada_id, version.id);
+    assert.equal(version.estado, 'aprobada');
+    assert.equal(version.responsable_id, responsable);
+    const publica = await obtenerCasaPublica(db, casa.id);
+    assert.equal(publica.casaId, casa.id);
+    assert.equal(publica.versionId, version.id);
+    assert.equal(publica.responsableId, responsable);
+    assert.equal(publica.titulo, 'Casa importada vacia legada');
+    t.diagnostic('Transición legada vacía: importación f63ba21 con 0 registros sin tabla de marcas; migración 006 conservó identidad y responsable, creó la marca, aprobó y publicó la ficha.');
+  }, { soloBaseline: true });
 });

@@ -71,6 +71,37 @@ CREATE TABLE IF NOT EXISTS importaciones_piloto (
     REFERENCES responsables(id, cuenta_id) ON DELETE RESTRICT ON UPDATE RESTRICT
 );
 
+-- Transición desde importaciones ejecutadas con T-009 antes de esta corrección, cuando
+-- todavía no existía la tabla de marcas. Si hay consultas, se reconoce cada casa importada
+-- por el responsable de sus consultas. Si el respaldo era válido pero tenía cero registros,
+-- la importación no dejó filas; en un esquema legado sin marcas ni consultas se conserva la
+-- ficha con el responsable disponible de la cuenta. Si ya existen marcas explícitas, no se
+-- infiere nada.
+INSERT INTO importaciones_piloto (casa_id, cuenta_id, responsable_id)
+SELECT ca.id, ca.cuenta_id,
+  COALESCE(importada.responsable_id, primer_responsable.id)
+FROM casas ca
+LEFT JOIN LATERAL (
+  SELECT co.responsable_id
+  FROM consultas co
+  WHERE co.casa_id = ca.id
+  ORDER BY co.creado_en, co.id
+  LIMIT 1
+) importada ON true
+LEFT JOIN LATERAL (
+  SELECT re.id
+  FROM responsables re
+  WHERE re.cuenta_id = ca.cuenta_id
+  ORDER BY re.creado_en, re.id
+  LIMIT 1
+) primer_responsable ON true
+WHERE NOT EXISTS (SELECT 1 FROM importaciones_piloto)
+  AND COALESCE(importada.responsable_id, primer_responsable.id) IS NOT NULL
+  AND (
+    importada.responsable_id IS NOT NULL
+    OR NOT EXISTS (SELECT 1 FROM consultas)
+  );
+
 -- Toda casa existente recibe su anuncio con el alias derivado de su identificador estable.
 -- Solo la ficha importada autorizada (la registrada por T-009) se vincula a una versión
 -- inicial aprobada y disponible; las demás casas preexistentes conservan un borrador
