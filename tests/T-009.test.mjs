@@ -45,19 +45,33 @@ const records = [
 ];
 const campos = Object.keys(records[0]);
 
-test('rechaza destinos PostgreSQL ambiguos y transportes personalizados para la muestra', async () => {
+test('rechaza parámetros PostgreSQL repetidos al autorizar la muestra', async () => {
   const original = process.env.TEST_DATABASE_URL;
   const autorizada = new URL('postgresql://ensayo:clave@localhost:5432/casa?host=ensayo&host=otro');
   process.env.TEST_DATABASE_URL = autorizada.href;
   const desviada = new URL('postgresql://ensayo:clave@localhost:5432/casa?host=otro&host=ensayo');
   const pool = createPool(desviada.href);
-  const transporteAlternativo = createPool({ connectionString: autorizada.href, stream: {} });
   try {
     assert.equal(esPoolEnsayo(pool), false);
-    assert.equal(esPoolEnsayo(transporteAlternativo), false);
   } finally {
     await pool.close();
-    await transporteAlternativo.close();
+    if (original === undefined) delete process.env.TEST_DATABASE_URL;
+    else process.env.TEST_DATABASE_URL = original;
+  }
+});
+
+test('una URL de ensayo válida autoriza el pool directo y rechaza un stream personalizado', async () => {
+  const original = process.env.TEST_DATABASE_URL;
+  const autorizada = 'postgresql://ensayo:clave@localhost:5432/casa';
+  process.env.TEST_DATABASE_URL = autorizada;
+  const directo = createPool(autorizada);
+  const alternativo = createPool({ connectionString: autorizada, stream: {} });
+  try {
+    assert.equal(esPoolEnsayo(directo), true);
+    assert.equal(esPoolEnsayo(alternativo), false);
+  } finally {
+    await directo.close();
+    await alternativo.close();
     if (original === undefined) delete process.env.TEST_DATABASE_URL;
     else process.env.TEST_DATABASE_URL = original;
   }
