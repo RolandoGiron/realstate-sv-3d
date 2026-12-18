@@ -479,7 +479,7 @@ test('R3 ensayo: HTTPS llega al contenedor recreado y la base privada conserva s
     .filter(linea => linea.startsWith('{')).at(-1);
   assert.ok(lineaJson, 'La migración debe informar su resultado JSON.');
   const resultado = JSON.parse(lineaJson);
-  assert.deepEqual(resultado, { aplicadas: [], versiones: [1, 2] });
+  assert.deepEqual(resultado, { aplicadas: [], versiones: [1, 2, 3] });
   assert.equal(sqlPostgres(accesoHistorial), 'f');
   assert.equal(sqlPostgres(accesoTruncate), 'f');
 
@@ -636,13 +636,13 @@ test('el historial y el archivo siguiente siguen en el esquema original tras SET
 test('migración inicial, datos ficticios y reaplicación paralela conservan esquema, historial y datos', { skip: sinBase ? pendienteBase : false }, async () => {
   await conEsquema(async ({ nombre, admin, db }) => {
     const migraciones = leerMigraciones();
-    assert.deepEqual(migraciones.map(migracion => migracion.version), [1, 2]);
+    assert.deepEqual(migraciones.map(migracion => migracion.version), [1, 2, 3]);
     const inicial = await migrar(db);
-    assert.deepEqual(inicial.aplicadas, [1, 2]);
+    assert.deepEqual(inicial.aplicadas, [1, 2, 3]);
     assert.deepEqual(inicial.previas, []);
 
     const historiaInicial = await historial(qDe(db));
-    assert.equal(historiaInicial.length, 2);
+    assert.equal(historiaInicial.length, 3);
     for (const [indice, fila] of historiaInicial.entries()) {
       assert.equal(fila.version, migraciones[indice].version);
       assert.equal(fila.nombre, migraciones[indice].nombre);
@@ -685,7 +685,7 @@ test('migración inicial, datos ficticios y reaplicación paralela conservan esq
     const paralelo = await Promise.all(Array.from({ length: 4 }, () => migrar(db)));
     for (const resultado of paralelo) {
       assert.deepEqual(resultado.aplicadas, []);
-      assert.deepEqual(resultado.previas, [1, 2]);
+      assert.deepEqual(resultado.previas, [1, 2, 3]);
     }
 
     assert.deepEqual(await fotoEsquema(admin, nombre), esquemaAntes);
@@ -708,15 +708,15 @@ test('el bloqueo de ejecución espera y las migraciones concurrentes en base vac
     const resultados = await Promise.all(Array.from({ length: 4 }, () => migrar(db)));
     const conAplicadas = resultados.filter(resultado => resultado.aplicadas.length > 0);
     assert.equal(conAplicadas.length, 1);
-    assert.deepEqual(conAplicadas[0].aplicadas, [1, 2]);
+    assert.deepEqual(conAplicadas[0].aplicadas, [1, 2, 3]);
     assert.deepEqual(conAplicadas[0].previas, []);
     for (const resultado of resultados.filter(fila => fila.aplicadas.length === 0)) {
       assert.deepEqual(resultado.aplicadas, []);
-      assert.deepEqual(resultado.previas, [1, 2]);
+      assert.deepEqual(resultado.previas, [1, 2, 3]);
     }
     const historia = await historial(qDe(db));
-    assert.equal(historia.length, 2);
-    assert.deepEqual(historia.map(fila => fila.version), [1, 2]);
+    assert.equal(historia.length, 3);
+    assert.deepEqual(historia.map(fila => fila.version), [1, 2, 3]);
     const { rows: [tabla] } = await db.query("SELECT to_regclass('citas') IS NOT NULL AS existe");
     assert.equal(tabla.existe, true);
   });
@@ -771,18 +771,18 @@ test('un error intermedio revierte la migración, conserva los datos y detecta c
       writeFileSync(join(directorio, reparada), 'CREATE TABLE t008_parcial (id integer PRIMARY KEY);\n');
       const recuperada = await migrar(db, { directorio });
       assert.deepEqual(recuperada.aplicadas, [version]);
-      assert.deepEqual(recuperada.previas, [1, 2]);
+      assert.deepEqual(recuperada.previas, [1, 2, 3]);
       const { rows: [reparadaTabla] } = await db.query("SELECT to_regclass('t008_parcial') IS NOT NULL AS existe");
       assert.equal(reparadaTabla.existe, true);
       assert.deepEqual(await fotoDatos(q), datosAntes);
       const historiaFinal = await historial(qDe(db));
-      assert.deepEqual(historiaFinal.map(fila => fila.version), [1, 2, version]);
+      assert.deepEqual(historiaFinal.map(fila => fila.version), [1, 2, 3, version]);
       assert.notEqual(historiaFinal[0].sha256, historiaFinal[1].sha256);
       assert.notEqual(historiaFinal[1].sha256, historiaFinal[2].sha256);
 
       appendFileSync(join(directorio, '001-inicial.sql'), '\n-- alteración posterior de prueba\n');
       await assert.rejects(() => migrar(db, { directorio }), /cambió después de aplicarse/);
-      assert.deepEqual((await historial(qDe(db))).map(fila => fila.version), [1, 2, version]);
+      assert.deepEqual((await historial(qDe(db))).map(fila => fila.version), [1, 2, 3, version]);
     });
   } finally {
     rmSync(directorio, { recursive: true, force: true });
@@ -895,7 +895,7 @@ test('R1/R1b/R1c: PostgreSQL rechaza control transaccional en DO/EXECUTE, conser
       ].join('\n'));
       const aplicada = await migrar(db, { directorio });
       assert.deepEqual(aplicada.aplicadas, [version]);
-      assert.deepEqual(aplicada.previas, [1, 2]);
+      assert.deepEqual(aplicada.previas, [1, 2, 3]);
       const { rows: filasValidas } = await db.query('SELECT id, texto FROM t008_valida ORDER BY id');
       assert.deepEqual(filasValidas, [{ id: 1, texto: 'COMMIT; ROLLBACK; BEGIN; END;' }, { id: 2, texto: 'bloque' }]);
       const { rows: [resultadoCase] } = await db.query('SELECT atomic_case() AS valor');
@@ -903,7 +903,7 @@ test('R1/R1b/R1c: PostgreSQL rechaza control transaccional en DO/EXECUTE, conser
       const { rows: [suma] } = await db.query('SELECT t008_suma_valida(2, 3) AS valor');
       assert.equal(suma.valor, 5);
       assert.deepEqual(await fotoDatos(q), datosAntes);
-      assert.deepEqual((await historial(q)).map(fila => fila.version), [1, 2, version]);
+      assert.deepEqual((await historial(q)).map(fila => fila.version), [1, 2, 3, version]);
     });
   } finally {
     rmSync(directorio, { recursive: true, force: true });

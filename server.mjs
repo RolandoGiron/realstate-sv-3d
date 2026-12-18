@@ -3,11 +3,14 @@ import { createReadStream, statSync } from 'node:fs';
 import { join, extname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isIP } from 'node:net';
+import { createHash } from 'node:crypto';
 import { readSettings, root } from './app/config.mjs';
-import { page } from './app/pagina.mjs';
+import { page, registroPage } from './app/pagina.mjs';
+import { createPool, databaseUrl } from './app/db.mjs';
+import { normalizarCorreo, esCorreoValido, registrarCuenta, RESPUESTA_REGISTRO } from './app/cuentas.mjs';
 import { openRecords, PublicError, saveEntry, slotsFor, validateEntry } from './app/registro.mjs';
 
-const staticNames = new Map(['casa.css','casa.js','visor.js'].map(f => ['/' + f, join(root,'public',f)]));
+const staticNames = new Map(['casa.css','casa.js','visor.js','registro.js'].map(f => ['/' + f, join(root,'public',f)]));
 const mime = {'.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.png':'image/png'};
 const privateHeaders = {'Cache-Control':'no-store'};
 function json(res,status,data) {
@@ -27,7 +30,7 @@ async function body(req) {
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
   catch { throw new PublicError(400,'No se pudieron leer los datos.'); }
 }
-function rateLimit() {
+function rateLimit({max = 12, message = 'Hay varias solicitudes recientes. Intenta en 15 minutos.'} = {}) {
   const buckets = new Map();
   let nextSweep = 0;
   return key => {
@@ -40,15 +43,30 @@ function rateLimit() {
     if (!bucket || bucket.until <= now) {
       bucket = {count:0,until:now+15*60000}; buckets.set(key,bucket);
     }
-    if (++bucket.count > 12) throw new PublicError(429,'Hay varias solicitudes recientes. Intenta en 15 minutos.');
+    if (++bucket.count > max) throw new PublicError(429,message);
   };
 }
 
-export function createApp(settings = readSettings(), {clock = () => new Date()} = {}) {
+export function createApp(settings = readSettings(), {clock = () => new Date(), cuentasPool = null} = {}) {
   const db = openRecords(settings);
   const {house,media} = settings;
   const html = page(settings);
+  const htmlRegistro = registroPage(settings);
   const limit = rateLimit();
+  const limitRegistroOrigen = rateLimit({max: 10, message: 'Hay varios intentos de registro. Intenta de nuevo en 15 minutos.'});
+  const limitRegistroCuenta = rateLimit({max: 5, message: 'Hay varios intentos de registro. Intenta de nuevo en 15 minutos.'});
+  let pool = cuentasPool;
+  let poolPropio = false;
+  function obtenerPool() {
+    if (pool) return pool;
+    try {
+      pool = createPool(databaseUrl());
+      poolPropio = true;
+      return pool;
+    } catch {
+      throw new PublicError(503, 'El registro no está disponible en este momento.');
+    }
+  }
   const server = createServer(async (req,res) => {
     res.setHeader('X-Content-Type-Options','nosniff');
     res.setHeader('Referrer-Policy','strict-origin-when-cross-origin');
@@ -58,6 +76,7 @@ export function createApp(settings = readSettings(), {clock = () => new Date()} 
       const path = new URL(req.url,settings.origin).pathname;
       if (req.method === 'GET' || req.method === 'HEAD') {
         if (path === '/') { res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-cache'}); return res.end(req.method === 'HEAD' ? undefined : html); }
+        if (path === '/registro') { res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-cache'}); return res.end(req.method === 'HEAD' ? undefined : htmlRegistro); }
         if (path === '/salud') return json(res,200,{estado:'ok'});
         if (path === '/api/horarios') return json(res,200,{zona:'America/El_Salvador', duracion:house.visitas.duracionMin, horarios:slotsFor(db,house,clock())});
         if (path === '/api/recorrido') return json(res,200,{ambientes:house.ambientes});
@@ -69,11 +88,23 @@ export function createApp(settings = readSettings(), {clock = () => new Date()} 
         createReadStream(file).on('error',()=>res.destroy()).pipe(res);
         return;
       }
-      if (req.method !== 'POST' || path !== '/api/solicitudes') throw new PublicError(404,'Página no encontrada.');
+      if (req.method !== 'POST' || !['/api/solicitudes','/api/registro'].includes(path)) throw new PublicError(404,'Página no encontrada.');
       const origin = req.headers.origin;
       const localDev = house.demostracion && settings.origin.startsWith('http://') && origin && /^http:\/\/(?:localhost|127\.0\.0\.1)(:\d{1,5})?$/.test(origin) && new URL(origin).host === req.headers.host;
-      if ((origin && origin !== settings.origin && !localDev) || req.headers['sec-fetch-site'] === 'cross-site') throw new PublicError(403,'Abre el formulario desde la ficha de la casa.');
+      if ((origin && origin !== settings.origin && !localDev) || req.headers['sec-fetch-site'] === 'cross-site') {
+        throw new PublicError(403, path === '/api/registro' ? 'Abre el registro desde esta página.' : 'Abre el formulario desde la ficha de la casa.');
+      }
       const peer = settings.proxy && isIP(req.headers['x-real-ip'] || '') ? req.headers['x-real-ip'] : req.socket.remoteAddress;
+      if (path === '/api/registro') {
+        limitRegistroOrigen(peer);
+        const input = await body(req);
+        const correo = normalizarCorreo(input?.correo);
+        if (esCorreoValido(correo)) {
+          limitRegistroCuenta(createHash('sha256').update(correo).digest('hex'));
+        }
+        await registrarCuenta(obtenerPool(), input);
+        return json(res, 202, RESPUESTA_REGISTRO);
+      }
       limit(peer);
       const entry = validateEntry(await body(req));
       const result = saveEntry(db,house,entry,clock());
@@ -87,7 +118,10 @@ export function createApp(settings = readSettings(), {clock = () => new Date()} 
   });
   server.headersTimeout = 15000;
   server.requestTimeout = 20000;
-  server.on('close',()=>db.close());
+  server.on('close',()=>{
+    db.close();
+    if (poolPropio && pool) pool.close().catch(error => console.error('Error al cerrar PostgreSQL:', error.code || error.name));
+  });
   return server;
 }
 

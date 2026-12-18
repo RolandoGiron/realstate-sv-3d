@@ -2,6 +2,33 @@ import { consentText, consentVersion } from './config.mjs';
 
 const entities = {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'};
 export const esc = value => String(value ?? '').replace(/[&<>"']/g, letter => entities[letter]);
+export function registroPage({house,origin}) {
+  const preview = house.demostracion ? 'Demostración · ' : '';
+  return `<!doctype html><html lang="es-SV"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${preview}Registro gratuito · Casa Abierta</title>
+<meta name="description" content="Crea tu cuenta gratis en Casa Abierta para anunciar tu casa sin datos de pago.">
+<meta name="robots" content="noindex,nofollow">
+<link rel="stylesheet" href="/casa.css"><script type="module" src="/registro.js"></script></head><body>
+<a class="skip" href="#registro-form">Ir al registro</a>
+<header><div class="wrap top"><a class="brand" href="/"><i class="brand-mark" aria-hidden="true"></i>Casa Abierta</a>
+<nav aria-label="Navegación"><a href="/">Inicio</a><a href="/registro" aria-current="page">Registro</a></nav></div></header>
+<main class="contact" id="registro-form"><div class="wrap contact-grid">
+<div class="contact-copy"><p class="kicker">Registro gratuito</p><h2>Crea tu cuenta para anunciar tu casa.</h2>
+<p>Regístrate con tu correo y una contraseña. El registro es gratuito y no pedimos datos de pago.</p>
+<p class="fine">Usa una contraseña de al menos 8 caracteres. ${house.demostracion?'Esta es una ficha de demostración: usa datos ficticios.':'Podrás verificar tu correo y completar tu perfil en los siguientes pasos.'}</p></div>
+<div class="card"><form id="registro" method="post" action="/api/registro">
+<label class="field">Correo electrónico<input type="email" name="correo" autocomplete="email" required maxlength="254" placeholder="persona@ejemplo.test"></label>
+<label class="field">Contraseña<input type="password" name="contrasena" autocomplete="new-password" required minlength="8" maxlength="128" placeholder="Mínimo 8 caracteres"></label>
+<button class="button primary" type="submit" id="registro-submit">Crear cuenta gratis</button>
+<p id="registro-msg" role="status" aria-live="polite"></p>
+</form>
+<noscript><p>Activa JavaScript para crear tu cuenta.${house.correoContacto?' También puedes escribir a '+esc(house.correoContacto)+'.':''}</p></noscript>
+</div>
+</div></main><footer class="wrap"><span class="brand">Casa Abierta</span><span>${esc(origin)} · Registro gratuito</span></footer>
+</body></html>`;
+}
+
 export function page({house,origin}) {
   const title = esc(house.titulo);
   const preview = house.demostracion ? 'Demostración · ' : '';
