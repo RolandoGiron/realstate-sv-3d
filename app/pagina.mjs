@@ -29,6 +29,34 @@ export function registroPage({house,origin}) {
 </body></html>`;
 }
 
+export function ingresarPage({house,origin}) {
+  const preview = house.demostracion ? 'Demostración · ' : '';
+  return `<!doctype html><html lang="es-SV"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${preview}Ingresar · Casa Abierta</title>
+<meta name="description" content="Inicia sesión en Casa Abierta para administrar tus propiedades.">
+<meta name="robots" content="noindex,nofollow">
+<link rel="stylesheet" href="/casa.css"><script type="module" src="/sesion.js"></script></head><body>
+<a class="skip" href="#ingreso-form">Ir al ingreso</a>
+<header><div class="wrap top"><a class="brand" href="/"><i class="brand-mark" aria-hidden="true"></i>Casa Abierta</a>
+<nav aria-label="Navegación"><a href="/">Inicio</a><a href="/ingresar" aria-current="page">Ingresar</a><a href="/registro">Registro</a></nav></div></header>
+<main class="contact" id="ingreso-form"><div class="wrap contact-grid">
+<div class="contact-copy"><p class="kicker">Ingreso</p><h2>Entra a tu cuenta.</h2>
+<p>Inicia sesión con el correo y la contraseña de tu cuenta para administrar tus propiedades.</p>
+<p class="fine">${house.demostracion?'Esta es una ficha de demostración: usa datos ficticios.':'Si olvidaste tu contraseña, puedes solicitar un enlace de recuperación.'}</p></div>
+<div class="card"><form id="ingreso" method="post" action="/api/sesiones" data-api="/api/sesiones">
+<label class="field">Correo electrónico<input type="email" name="correo" autocomplete="username" required maxlength="254" placeholder="persona@ejemplo.test"></label>
+<label class="field">Contraseña<input type="password" name="contrasena" autocomplete="current-password" required minlength="8" maxlength="128" placeholder="Tu contraseña"></label>
+<button class="button primary" type="submit" id="ingreso-submit">Iniciar sesión</button>
+<p id="ingreso-msg" role="status" aria-live="polite"></p>
+</form>
+<p class="fine"><a href="/recuperar">Olvidé mi contraseña</a> · <a href="/registro">Crear cuenta gratis</a></p>
+<noscript><p>Activa JavaScript para iniciar sesión.${house.correoContacto?' También puedes escribir a '+esc(house.correoContacto)+'.':''}</p></noscript>
+</div>
+</div></main><footer class="wrap"><span class="brand">Casa Abierta</span><span>${esc(origin)} · Cuenta</span></footer>
+</body></html>`;
+}
+
 function cuentaPage({title, kicker, heading, copy, form, origin}) {
   return `<!doctype html><html lang="es-SV"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">

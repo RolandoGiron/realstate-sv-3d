@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { isIP } from 'node:net';
 import { createHash } from 'node:crypto';
 import { readSettings, root } from './app/config.mjs';
-import { page, registroPage, verificacionPage, recuperacionPage } from './app/pagina.mjs';
+import { page, registroPage, ingresarPage, verificacionPage, recuperacionPage } from './app/pagina.mjs';
 import { crearAdaptadorCorreo, crearTransporteSmtp, crearTransporteArchivo } from './app/correo.mjs';
 import { createPool, databaseUrl } from './app/db.mjs';
 import {
@@ -14,9 +14,13 @@ import {
   solicitarRecuperacion, confirmarRecuperacion,
   RESPUESTA_REGISTRO, RESPUESTA_VERIFICACION, RESPUESTA_RECUPERACION
 } from './app/cuentas.mjs';
+import {
+  iniciarSesion, usuarioDeSesion, revocarSesion, tokenSesionDeSolicitud,
+  csrfValido, cookieSesion, cookieSesionExpirada
+} from './app/sesiones.mjs';
 import { openRecords, PublicError, saveEntry, slotsFor, validateEntry } from './app/registro.mjs';
 
-const staticNames = new Map(['casa.css','casa.js','visor.js','registro.js','cuenta.js'].map(f => ['/' + f, join(root,'public',f)]));
+const staticNames = new Map(['casa.css','casa.js','visor.js','registro.js','cuenta.js','sesion.js'].map(f => ['/' + f, join(root,'public',f)]));
 const mime = {'.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.png':'image/png'};
 const privateHeaders = {'Cache-Control':'no-store'};
 function json(res,status,data) {
@@ -63,6 +67,7 @@ export function createApp(settings = readSettings(), {
   const {house,media} = settings;
   const html = page(settings);
   const htmlRegistro = registroPage(settings);
+  const htmlIngresar = ingresarPage(settings);
   const transportePorDefecto = settings.smtpUrl
     ? crearTransporteSmtp(settings.smtpUrl)
     : settings.house.demostracion
@@ -82,6 +87,8 @@ export function createApp(settings = readSettings(), {
   const limitCorreoOrigen = rateLimit({max: 20, message: 'Hay varias solicitudes recientes. Intenta en 15 minutos.'});
   const limitVerificacionCuenta = rateLimit({max: 3, message: 'Ya pediste varios correos de verificación. Intenta de nuevo en 15 minutos.'});
   const limitRecuperacionCuenta = rateLimit({max: 3, message: 'Ya pediste varios correos de recuperación. Intenta de nuevo en 15 minutos.'});
+  const limitSesionOrigen = rateLimit({max: 10, message: 'Hay varios intentos de ingreso. Intenta de nuevo en 15 minutos.'});
+  const limitSesionCuenta = rateLimit({max: 5, message: 'Hay varios intentos de ingreso. Intenta de nuevo en 15 minutos.'});
   let pool = cuentasPool;
   let poolPropio = false;
   function obtenerPool() {
@@ -94,17 +101,38 @@ export function createApp(settings = readSettings(), {
       throw new PublicError(503, 'El registro no está disponible en este momento.');
     }
   }
+  function origenPermitido(req, { requerido = false } = {}) {
+    const origin = req.headers.origin;
+    const localDev = house.demostracion && settings.origin.startsWith('http://') && origin
+      && /^http:\/\/(?:localhost|127\.0\.0\.1)(:\d{1,5})?$/.test(origin)
+      && new URL(origin).host === req.headers.host;
+    if (!origin) return !requerido && req.headers['sec-fetch-site'] !== 'cross-site';
+    if (origin !== settings.origin && !localDev) return false;
+    return req.headers['sec-fetch-site'] !== 'cross-site';
+  }
+  function mensajeOrigen(path) {
+    if (path === '/api/registro') return 'Abre el registro desde esta página.';
+    if (path.startsWith('/api/verificacion') || path.startsWith('/api/recuperacion')) return 'Abre el enlace desde esta página.';
+    if (path === '/api/sesiones') return 'Abre el ingreso desde esta página.';
+    if (path === '/api/sesiones/actual') return 'Confirma el cierre de sesión desde esta página.';
+    return 'Abre el formulario desde la ficha de la casa.';
+  }
   const server = createServer(async (req,res) => {
     res.setHeader('X-Content-Type-Options','nosniff');
     res.setHeader('Referrer-Policy','strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy','xr-spatial-tracking=(self), camera=(), microphone=(), geolocation=()');
     res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     try {
+      Object.defineProperty(req, 'contextoSesiones', {
+        value: { obtenerPool, ahora: () => clock() },
+        configurable: true
+      });
       const url = new URL(req.url,settings.origin);
       const path = url.pathname;
       if (req.method === 'GET' || req.method === 'HEAD') {
         if (path === '/') { res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-cache'}); return res.end(req.method === 'HEAD' ? undefined : html); }
         if (path === '/registro') { res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-cache'}); return res.end(req.method === 'HEAD' ? undefined : htmlRegistro); }
+        if (path === '/ingresar') { res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-cache'}); return res.end(req.method === 'HEAD' ? undefined : htmlIngresar); }
         if (path === '/verificar' || path === '/recuperar') {
           const token = url.searchParams.get('token') || '';
           const documento = path === '/verificar'
@@ -125,19 +153,44 @@ export function createApp(settings = readSettings(), {
         createReadStream(file).on('error',()=>res.destroy()).pipe(res);
         return;
       }
-      const postRoutes = ['/api/solicitudes','/api/registro','/api/verificacion/solicitar','/api/verificacion/confirmar','/api/recuperacion/solicitar','/api/recuperacion/confirmar'];
-      if (req.method !== 'POST' || !postRoutes.includes(path)) throw new PublicError(404,'Página no encontrada.');
-      const origin = req.headers.origin;
-      const localDev = house.demostracion && settings.origin.startsWith('http://') && origin && /^http:\/\/(?:localhost|127\.0\.0\.1)(:\d{1,5})?$/.test(origin) && new URL(origin).host === req.headers.host;
-      if ((origin && origin !== settings.origin && !localDev) || req.headers['sec-fetch-site'] === 'cross-site') {
-        const mensaje = path === '/api/registro'
-          ? 'Abre el registro desde esta página.'
-          : path.startsWith('/api/verificacion') || path.startsWith('/api/recuperacion')
-            ? 'Abre el enlace desde esta página.'
-            : 'Abre el formulario desde la ficha de la casa.';
-        throw new PublicError(403, mensaje);
+      if (req.method === 'DELETE' && path === '/api/sesiones/actual') {
+        if (!origenPermitido(req, { requerido: true })) throw new PublicError(403, mensajeOrigen(path));
+        const token = tokenSesionDeSolicitud(req);
+        const usuario = await usuarioDeSesion(req);
+        if (!usuario || !token) throw new PublicError(401, 'Inicia sesión para continuar.');
+        if (!csrfValido(req, token)) throw new PublicError(403, 'Falta o no coincide el token CSRF.');
+        const revocada = await revocarSesion(obtenerPool(), { token, ahora: clock() });
+        if (!revocada) throw new PublicError(401, 'La sesión ya no está activa.');
+        res.setHeader('Set-Cookie', cookieSesionExpirada());
+        return json(res, 200, { mensaje: 'Sesión cerrada.' });
       }
+      const postRoutes = ['/api/solicitudes','/api/registro','/api/sesiones','/api/verificacion/solicitar','/api/verificacion/confirmar','/api/recuperacion/solicitar','/api/recuperacion/confirmar'];
+      if (req.method !== 'POST' || !postRoutes.includes(path)) throw new PublicError(404,'Página no encontrada.');
+      if (!origenPermitido(req)) throw new PublicError(403, mensajeOrigen(path));
       const peer = settings.proxy && isIP(req.headers['x-real-ip'] || '') ? req.headers['x-real-ip'] : req.socket.remoteAddress;
+      if (path === '/api/sesiones') {
+        limitSesionOrigen(peer);
+        const input = await body(req);
+        const correo = normalizarCorreo(input?.correo);
+        if (esCorreoValido(correo)) {
+          limitSesionCuenta(createHash('sha256').update(correo).digest('hex'));
+        }
+        const ahora = clock();
+        const sesion = await iniciarSesion(obtenerPool(), {
+          correo,
+          contrasena: input?.contrasena ?? input?.['contraseña'],
+          ahora,
+          tokenAnterior: tokenSesionDeSolicitud(req)
+        });
+        if (!sesion) throw new PublicError(401, 'Correo o contraseña incorrectos.');
+        res.setHeader('Set-Cookie', cookieSesion(sesion.token, sesion.expiraEn, ahora));
+        return json(res, 200, {
+          mensaje: 'Sesión iniciada.',
+          usuario: sesion.usuario,
+          csrfToken: sesion.csrfToken,
+          expiraEn: sesion.expiraEn.toISOString()
+        });
+      }
       if (path === '/api/registro') {
         limitRegistroOrigen(peer);
         const input = await body(req);
