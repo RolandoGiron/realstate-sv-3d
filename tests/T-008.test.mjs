@@ -17,7 +17,7 @@ const urlBase = process.env.TEST_DATABASE_URL?.trim();
 const sinBase = !urlBase;
 const pendienteBase = 'Falta TEST_DATABASE_URL con un PostgreSQL de ensayo. Pendiente: preparar la base y ejecutar node --test tests/T-008.test.mjs.';
 const tablas = ['cuentas', 'responsables', 'casas', 'consultas', 'citas'];
-const tablasCompletas = [...tablas, 'anuncios', 'versiones_anuncio', 'tokens_cuenta', 'sesiones'];
+const tablasCompletas = [...tablas, 'anuncios', 'versiones_anuncio', 'importaciones_piloto', 'tokens_cuenta', 'sesiones'];
 const huella = texto => createHash('sha256').update(texto).digest('hex');
 const mensajeConexion = 'La dirección de conexión de la aplicación no coincide con la definida en Compose.';
 // Compara dentro del contenedor sin devolver nunca la dirección: solo un booleano JSON.

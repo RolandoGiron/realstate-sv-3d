@@ -57,11 +57,24 @@ CREATE INDEX anuncios_por_cuenta ON anuncios(cuenta_id);
 CREATE INDEX anuncios_version_aprobada ON anuncios(version_aprobada_id);
 CREATE INDEX anuncios_version_pendiente ON anuncios(version_pendiente_id);
 
+-- Registro explícito de la importación del piloto por casa. T-009 lo escribe también antes
+-- de que exista esta migración para que ambos órdenes conserven la ficha importada, incluso
+-- cuando el respaldo válido tiene cero registros.
+CREATE TABLE IF NOT EXISTS importaciones_piloto (
+  casa_id uuid PRIMARY KEY,
+  cuenta_id uuid NOT NULL,
+  responsable_id uuid NOT NULL,
+  importada_en timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT importacion_casa_cuenta FOREIGN KEY (casa_id, cuenta_id)
+    REFERENCES casas(id, cuenta_id) ON DELETE RESTRICT ON UPDATE RESTRICT,
+  CONSTRAINT importacion_responsable_cuenta FOREIGN KEY (responsable_id, cuenta_id)
+    REFERENCES responsables(id, cuenta_id) ON DELETE RESTRICT ON UPDATE RESTRICT
+);
+
 -- Toda casa existente recibe su anuncio con el alias derivado de su identificador estable.
--- Solo la ficha importada autorizada (la que tiene consultas del piloto) se vincula a una
--- versión inicial aprobada y disponible; las demás casas preexistentes conservan un
--- borrador privado. Cuando hay consultas importadas, el responsable inicial es el de esas
--- consultas, no el primer responsable de la cuenta.
+-- Solo la ficha importada autorizada (la registrada por T-009) se vincula a una versión
+-- inicial aprobada y disponible; las demás casas preexistentes conservan un borrador
+-- privado. El responsable inicial es el responsable registrado en la importación.
 INSERT INTO anuncios (casa_id, cuenta_id, alias)
 SELECT ca.id, ca.cuenta_id, 'casa-' || replace(ca.id::text, '-', '')
 FROM casas ca;
@@ -69,18 +82,12 @@ FROM casas ca;
 INSERT INTO versiones_anuncio
   (casa_id, cuenta_id, numero, estado, titulo, descripcion, responsable_id, aprobada_en)
 SELECT ca.id, ca.cuenta_id, 1,
-  CASE WHEN importada.responsable_id IS NULL THEN 'borrador' ELSE 'aprobada' END,
+  CASE WHEN importada.casa_id IS NULL THEN 'borrador' ELSE 'aprobada' END,
   ca.titulo, '',
   COALESCE(importada.responsable_id, primer_responsable.id),
-  CASE WHEN importada.responsable_id IS NULL THEN NULL ELSE now() END
+  CASE WHEN importada.casa_id IS NULL THEN NULL ELSE now() END
 FROM casas ca
-LEFT JOIN LATERAL (
-  SELECT co.responsable_id
-  FROM consultas co
-  WHERE co.casa_id = ca.id
-  ORDER BY co.creado_en, co.id
-  LIMIT 1
-) importada ON true
+LEFT JOIN importaciones_piloto importada ON importada.casa_id = ca.id
 LEFT JOIN LATERAL (
   SELECT re.id
   FROM responsables re

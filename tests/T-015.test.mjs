@@ -137,16 +137,17 @@ async function insertarCasa(db, cuentaId, titulo) {
   return fila;
 }
 
-async function crearRespaldo(directorio) {
-  const fuente = join(directorio, 'fuente');
+async function crearRespaldo(directorio, filas = registros, espacio = 'respaldo') {
+  const base = join(directorio, espacio);
+  const fuente = join(base, 'fuente');
   mkdirSync(fuente, { recursive: true });
   const db = openRecords({ dir: fuente, house: { demostracion: false } });
   try {
     const insert = db.prepare(`INSERT INTO registros (${camposRegistro.join(', ')})
       VALUES (${camposRegistro.map(() => '?').join(', ')})`);
-    for (const registro of registros) insert.run(...camposRegistro.map(campo => registro[campo]));
-    const destino = join(directorio, 'respaldo', 'casa.sqlite');
-    mkdirSync(join(directorio, 'respaldo'), { recursive: true });
+    for (const registro of filas) insert.run(...camposRegistro.map(campo => registro[campo]));
+    const destino = join(base, 'respaldo', 'casa.sqlite');
+    mkdirSync(join(base, 'respaldo'), { recursive: true });
     await backup(db, destino);
     return destino;
   } finally {
@@ -660,4 +661,91 @@ test('la importación funciona sobre el esquema ampliado y conserva las referenc
     assert.equal((await obtenerCasaPublica(db, casa.id)).responsableId, responsable);
     t.diagnostic('Orden T-015→T-009: importación sobre esquema ampliado con 2 consultas y 1 cita; versión inicial aprobada y enlazada al responsable importado (segundo de la cuenta), 2 consultas vinculadas, otra casa no importada privada con 404 y repetición idempotente.');
   });
+});
+
+test('la importación con respaldo vacío registra la ficha importada en ambos órdenes', {
+  skip: sinBase ? pendiente : false
+}, async t => {
+  const directorio = mkdtempSync(join(process.env.TEST_TMP || tmpdir(), 't015-vacio-'));
+  t.after(() => rmSync(directorio, { recursive: true, force: true }));
+  const respaldo = await crearRespaldo(directorio, [], 'vacio');
+  const sinRegistros = {
+    leidos: 0, importados: 0, existentes: 0, estados: { pendiente: 0, reservada: 0, cancelada: 0 }
+  };
+
+  await conEsquema(async ({ nombre, db, completar }) => {
+    const cuenta = await insertarCuenta(db, nombre);
+    const responsablePrimero = await insertarResponsable(db, cuenta, 'Responsable Primero Vacio');
+    const responsable = await insertarResponsable(db, cuenta, 'Responsable Importado Vacio');
+    assert.notEqual(responsablePrimero, responsable);
+    const casa = await insertarCasa(db, cuenta, 'Casa importada vacia antigua');
+
+    const importada = await importarPiloto(db, {
+      respaldo, casaId: casa.id, responsableId: responsable, esquema: nombre
+    });
+    assert.deepEqual(importada, sinRegistros);
+    const { rows: [marca] } = await db.query(
+      `SELECT casa_id::text, cuenta_id::text, responsable_id::text
+       FROM importaciones_piloto WHERE casa_id = $1`, [casa.id]
+    );
+    assert.deepEqual(marca, { casa_id: casa.id, cuenta_id: cuenta, responsable_id: responsable });
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM consultas')).rows[0].n, 0);
+
+    const aplicada = await completar();
+    assert.deepEqual(aplicada.aplicadas, [6]);
+    const { rows: [anuncio] } = await db.query(
+      'SELECT version_aprobada_id::text, disponible FROM anuncios WHERE casa_id = $1', [casa.id]
+    );
+    const { rows: [version] } = await db.query(
+      `SELECT id::text, estado, responsable_id::text
+       FROM versiones_anuncio WHERE casa_id = $1 AND numero = 1`, [casa.id]
+    );
+    assert.equal(anuncio.disponible, true);
+    assert.equal(anuncio.version_aprobada_id, version.id);
+    assert.equal(version.estado, 'aprobada');
+    assert.equal(version.responsable_id, responsable);
+    const publica = await obtenerCasaPublica(db, casa.id);
+    assert.equal(publica.casaId, casa.id);
+    assert.equal(publica.versionId, version.id);
+    assert.equal(publica.responsableId, responsable);
+    assert.equal(publica.titulo, 'Casa importada vacia antigua');
+  }, { soloBaseline: true });
+
+  await conEsquema(async ({ nombre, db }) => {
+    const cuenta = await insertarCuenta(db, nombre);
+    const responsablePrimero = await insertarResponsable(db, cuenta, 'Responsable Primero Vacio Ampliado');
+    const responsable = await insertarResponsable(db, cuenta, 'Responsable Importado Vacio Ampliado');
+    assert.notEqual(responsablePrimero, responsable);
+    const casa = await insertarCasa(db, cuenta, 'Casa importada vacia ampliada');
+    await rechazar404(obtenerCasaPublica(db, casa.id));
+
+    const importada = await importarPiloto(db, {
+      respaldo, casaId: casa.id, responsableId: responsable, esquema: nombre
+    });
+    assert.deepEqual(importada, sinRegistros);
+    const { rows: [marca] } = await db.query(
+      `SELECT casa_id::text, cuenta_id::text, responsable_id::text
+       FROM importaciones_piloto WHERE casa_id = $1`, [casa.id]
+    );
+    assert.deepEqual(marca, { casa_id: casa.id, cuenta_id: cuenta, responsable_id: responsable });
+    const { rows: [anuncio] } = await db.query(
+      'SELECT version_aprobada_id::text, disponible FROM anuncios WHERE casa_id = $1', [casa.id]
+    );
+    const { rows: [version] } = await db.query(
+      `SELECT id::text, estado, responsable_id::text
+       FROM versiones_anuncio WHERE casa_id = $1 AND numero = 1`, [casa.id]
+    );
+    assert.equal(anuncio.disponible, true);
+    assert.equal(anuncio.version_aprobada_id, version.id);
+    assert.equal(version.estado, 'aprobada');
+    assert.equal(version.responsable_id, responsable);
+    const publica = await obtenerCasaPublica(db, casa.id);
+    assert.equal(publica.casaId, casa.id);
+    assert.equal(publica.versionId, version.id);
+    assert.equal(publica.responsableId, responsable);
+    assert.equal(publica.titulo, 'Casa importada vacia ampliada');
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM consultas')).rows[0].n, 0);
+  });
+
+  t.diagnostic('Respaldo vacío con 0 registros: ambos órdenes registraron la importación, aprobaron y publicaron la ficha importada con el responsable indicado (segundo de la cuenta) y 0 consultas.');
 });

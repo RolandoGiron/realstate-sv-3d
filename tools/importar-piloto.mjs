@@ -127,6 +127,25 @@ export async function importarPiloto(db, {
         throw new Error('La casa y el responsable deben existir y pertenecer a la misma cuenta.');
       }
 
+      // Registra explícitamente la importación de la ficha aunque el respaldo tenga cero
+      // registros. La tabla se crea aquí si T-015 aún no se ha aplicado; la migración 006
+      // usa la misma definición y conserva el registro para aprobar la ficha importada.
+      await query(`CREATE TABLE IF NOT EXISTS ${prefix}importaciones_piloto (
+        casa_id uuid PRIMARY KEY,
+        cuenta_id uuid NOT NULL,
+        responsable_id uuid NOT NULL,
+        importada_en timestamptz NOT NULL DEFAULT now(),
+        CONSTRAINT importacion_casa_cuenta FOREIGN KEY (casa_id, cuenta_id)
+          REFERENCES ${prefix}casas(id, cuenta_id) ON DELETE RESTRICT ON UPDATE RESTRICT,
+        CONSTRAINT importacion_responsable_cuenta FOREIGN KEY (responsable_id, cuenta_id)
+          REFERENCES ${prefix}responsables(id, cuenta_id) ON DELETE RESTRICT ON UPDATE RESTRICT
+      )`);
+      await query(`INSERT INTO ${prefix}importaciones_piloto (casa_id, cuenta_id, responsable_id)
+        VALUES ($1::uuid, $2::uuid, $3::uuid)
+        ON CONFLICT (casa_id) DO UPDATE
+        SET responsable_id = EXCLUDED.responsable_id, importada_en = now()`,
+      [casa, casas[0].cuenta_id, responsable]);
+
       // Sobre el esquema ampliado por T-015, la ficha importada conserva su versión inicial
       // enlazada al responsable indicado en la importación y queda autorizada como publicada.
       const { rows: [estructura] } = await query(
