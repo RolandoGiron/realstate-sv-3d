@@ -756,7 +756,15 @@ test('R2 autorizado: un visitante no puede leer un original sin firma', {
     anonima.pathname = '/' + almacen.config.buckets.originales + '/'
       + clave.split('/').map(encodeURIComponent).join('/');
     const lectura = await fetch(anonima.href);
-    assert.equal(lectura.status, 403, 'La lectura anónima del original privado debe fallar.');
+    const rechazo = await lectura.text();
+    const sinAutorizacion = lectura.status === 403
+      || (lectura.status === 400 && /<Code>InvalidArgument<\/Code>/.test(rechazo)
+        && /<Message>Authorization<\/Message>/.test(rechazo));
+    assert.ok(sinAutorizacion, `R2 debe rechazar por autorización la lectura anónima (HTTP ${lectura.status}).`);
+    const firmada = await almacen.crearLecturaTemporal({ tipo: 'originales', clave });
+    const lecturaFirmada = await fetch(firmada.url);
+    assert.equal(lecturaFirmada.status, 200);
+    assert.deepEqual(Buffer.from(await lecturaFirmada.arrayBuffer()), bytes);
   } finally {
     if (carga) {
       await almacen.firmarParte({
