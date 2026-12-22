@@ -1,4 +1,5 @@
 import { consentText, consentVersion } from './config.mjs';
+import { etiquetaOperacion, etiquetaUnidad, OPERACIONES } from '../public/moneda.js';
 
 const entities = {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'};
 export const esc = value => String(value ?? '').replace(/[&<>"']/g, letter => entities[letter]);
@@ -174,9 +175,73 @@ ${campoPerfil({ id: 'contactoMovil', etiqueta: 'Móvil de contacto', ayuda: 'Opc
 </form>
 <noscript><p>Activa JavaScript para guardar tu perfil.</p></noscript></section>
 <section class="card" aria-labelledby="titulo-casas"><h3 id="titulo-casas">Tus casas</h3>
-<p class="fine" id="mis-casas">El listado de tus propiedades se incorpora en el siguiente paso. Aquí aparecerán tus borradores y publicaciones.</p></section>
+<p class="fine" id="mis-casas">El listado de tus propiedades se incorpora en el siguiente paso. Aquí aparecerán tus borradores y publicaciones.</p>
+<p><a href="/publicar">Publicar una casa</a></p></section>
 </div>
 </div></main><footer class="wrap"><span class="brand">Casa Abierta</span><span>${esc(origin)} · Panel del anunciante</span></footer>
+</body></html>`;
+}
+
+function campoPublicar({ id, etiqueta, ayuda, control, valor = '', tipo = 'text', atributos = '' }) {
+  return `<label class="field" for="publicar-${id}">${esc(etiqueta)}
+${control === 'area'
+    ? `<textarea id="publicar-${id}" name="${id}" rows="4" aria-describedby="publicar-error-${id}"${atributos}>${esc(valor)}</textarea>`
+    : `<input id="publicar-${id}" name="${id}" type="${tipo}" value="${esc(valor)}" aria-describedby="publicar-error-${id}"${atributos}>`}
+${ayuda ? `<span class="fine">${esc(ayuda)}</span>` : ''}</label>
+<p class="field-error" id="publicar-error-${id}" role="status"></p>`;
+}
+
+// T-016: formulario de venta y alquiler. La cuenta llega resuelta desde la sesión y el token
+// CSRF se deriva de la cookie; el anuncio se guarda como borrador privado en POST /api/casas.
+// El importe y la vista previa comparten el formato monetario de public/moneda.js, que el
+// navegador importa para actualizar la vista previa mientras se escribe.
+export function publicarPage({ house, origin, usuario, csrfToken = '' }) {
+  const preview = house.demostracion ? 'Demostración · ' : '';
+  const inicial = OPERACIONES[0];
+  const operaciones = OPERACIONES.map(valor =>
+    `<label><input type="radio" name="operacion" value="${valor}"${valor === inicial ? ' checked' : ''}> ${esc(etiquetaOperacion(valor))} · ${esc(etiquetaUnidad(valor))}</label>`
+  ).join('');
+  return `<!doctype html><html lang="es-SV"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${preview}Publicar una casa · Casa Abierta</title>
+<meta name="description" content="Formulario privado para anunciar una casa en venta o alquiler en Casa Abierta.">
+<meta name="robots" content="noindex,nofollow">
+<link rel="stylesheet" href="/casa.css"><script type="module" src="/publicar.js"></script></head><body>
+<a class="skip" href="#publicar">Ir al formulario de publicación</a>
+<header><div class="wrap top"><a class="brand" href="/"><i class="brand-mark" aria-hidden="true"></i>Casa Abierta</a>
+<nav aria-label="Navegación"><a href="/">Inicio</a><a href="/mis-propiedades">Mis propiedades</a><a href="/publicar" aria-current="page">Publicar</a></nav></div></header>
+<main class="contact" id="publicar"><div class="wrap panel">
+<div class="contact-copy"><p class="kicker">${house.demostracion ? 'Demostración · ' : ''}Publicar una casa</p>
+<h2>Elige la operación y el importe.</h2>
+<p>Indica si vendes la casa o la alquilas y escribe el importe en dólares. En la venta se guarda el importe total y en el alquiler la renta mensual.</p>
+<p class="fine">${house.demostracion
+    ? 'Esta es una ficha de demostración: usa datos ficticios.'
+    : `La casa se guarda como borrador privado de tu cuenta (${esc(usuario?.rol || 'anunciante')}) hasta que la envíes a revisión.`}</p>
+<p><a href="/mis-propiedades">Volver a mis propiedades</a></p></div>
+<div class="panel-cards">
+<section class="card" aria-labelledby="titulo-anuncio"><h3 id="titulo-anuncio">Datos del anuncio</h3>
+<form id="publicar" method="post" action="/api/casas" data-api="/api/casas" data-csrf="${esc(csrfToken)}">
+<fieldset class="modes" aria-describedby="publicar-error-operacion"><legend>¿Qué ofreces?</legend>
+${operaciones}</fieldset>
+<p class="field-error" id="publicar-error-operacion" role="status"></p>
+<fieldset class="grupo"><legend>Anuncio</legend>
+${campoPublicar({ id: 'titulo', etiqueta: 'Título', ayuda: 'Entre 1 y 120 caracteres.', atributos: ' required maxlength="120" autocomplete="off"' })}
+${campoPublicar({ id: 'descripcion', etiqueta: 'Descripción', ayuda: 'Opcional. Hasta 10000 caracteres.', control: 'area', atributos: ' maxlength="10000"' })}
+${campoPublicar({ id: 'importe', etiqueta: 'Importe en dólares', ayuda: 'Escribe el importe con punto decimal y hasta dos decimales, por ejemplo 1250.50.', tipo: 'text', atributos: ' required inputmode="decimal" autocomplete="off"' })}
+</fieldset>
+<button class="button primary" type="submit" id="publicar-submit">Guardar borrador</button>
+<p id="publicar-msg" role="status" aria-live="polite"></p>
+</form>
+<noscript><p>Activa JavaScript para guardar la casa.</p></noscript></section>
+<section class="card" aria-labelledby="titulo-previa"><h3 id="titulo-previa">Vista previa del anuncio</h3>
+<p class="kicker" id="previa-operacion">${esc(etiquetaOperacion(inicial))}</p>
+<p class="precio" id="previa-importe">—</p>
+<p class="fine" id="previa-unidad">${esc(etiquetaUnidad(inicial))}</p>
+<p id="previa-titulo">Título de tu anuncio</p>
+<p id="previa-descripcion"></p>
+</section>
+</div>
+</div></main><footer class="wrap"><span class="brand">Casa Abierta</span><span>${esc(origin)} · Publicar una casa</span></footer>
 </body></html>`;
 }
 

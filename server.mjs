@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { isIP } from 'node:net';
 import { createHash } from 'node:crypto';
 import { readSettings, root } from './app/config.mjs';
-import { page, registroPage, ingresarPage, verificacionPage, recuperacionPage, panelPage, adminPage, misPropiedadesPage } from './app/pagina.mjs';
+import { page, registroPage, ingresarPage, verificacionPage, recuperacionPage, panelPage, adminPage, misPropiedadesPage, publicarPage } from './app/pagina.mjs';
 import { crearAdaptadorCorreo, crearTransporteSmtp, crearTransporteArchivo } from './app/correo.mjs';
 import { createPool, databaseUrl } from './app/db.mjs';
 import {
@@ -20,7 +20,7 @@ import {
   tokenCsrfDeSolicitud, csrfValido, cookieSesion, cookieSesionExpirada
 } from './app/sesiones.mjs';
 import { openRecords, PublicError, saveEntry, slotsFor, validateEntry } from './app/registro.mjs';
-import { obtenerCasaPublica, vistaPublicaCasa } from './app/propiedades.mjs';
+import { obtenerCasaPublica, vistaPublicaCasa, crearCasa } from './app/propiedades.mjs';
 import { autorizarAdministrador, exigirCuentaActiva } from './app/permisos.mjs';
 import { directivasCspAlmacenamiento } from './app/almacenamiento.mjs';
 
@@ -42,7 +42,7 @@ function politicaCsp(r2) {
   ].join('; ');
 }
 
-const staticNames = new Map(['casa.css','casa.js','visor.js','registro.js','cuenta.js','sesion.js','perfil.js'].map(f => ['/' + f, join(root,'public',f)]));
+const staticNames = new Map(['casa.css','casa.js','visor.js','registro.js','cuenta.js','sesion.js','perfil.js','moneda.js','publicar.js'].map(f => ['/' + f, join(root,'public',f)]));
 const mime = {'.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.png':'image/png'};
 const privateHeaders = {'Cache-Control':'no-store'};
 function json(res,status,data) {
@@ -194,6 +194,14 @@ export function createApp(settings = readSettings(), {
           res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
           return res.end(req.method === 'HEAD' ? undefined : documento);
         }
+        // T-016: formulario de publicación. Solo se sirve con una sesión válida y activa.
+        if (path === '/publicar') {
+          const usuario = await usuarioDeSesion(req);
+          await exigirCuentaActiva(usuario, { obtenerPool });
+          const documento = publicarPage({...settings, usuario, csrfToken: tokenCsrfDeSolicitud(req)});
+          res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
+          return res.end(req.method === 'HEAD' ? undefined : documento);
+        }
         if (path === '/verificar' || path === '/recuperar') {
           const token = url.searchParams.get('token') || '';
           const documento = path === '/verificar'
@@ -250,6 +258,29 @@ export function createApp(settings = readSettings(), {
           return guardarPerfil(q, cuenta.cuentaId, input, { ahora });
         });
         return json(res, 200, { perfil, mensaje: 'Perfil guardado.' });
+      }
+      // T-016: alta de una casa. Exige origen, sesión y token CSRF; la cuenta se revalida y
+      // bloquea dentro de la transacción y el permiso se comprueba en PostgreSQL. El cuerpo
+      // solo aporta título, descripción, operación e importe: la cuenta, la unidad y el
+      // importe en centavos se resuelven en el servidor.
+      if (req.method === 'POST' && path === '/api/casas') {
+        if (!origenPermitido(req, { requerido: true })) {
+          throw new PublicError(403, 'Abre el formulario de publicación desde esta página.');
+        }
+        const token = tokenSesionDeSolicitud(req);
+        const usuario = await usuarioDeSesion(req);
+        if (!usuario || !token) throw new PublicError(401, 'Inicia sesión para continuar.');
+        if (!csrfValido(req, token)) throw new PublicError(403, 'Falta o no coincide el token CSRF.');
+        const input = await body(req);
+        const ahora = clock();
+        const creada = await obtenerPool().transaction(async q => {
+          const cuenta = await exigirCuentaActiva(usuario, { consulta: q, bloquear: 'actualizar' });
+          if (!Array.isArray(cuenta.permisos) || !cuenta.permisos.includes('gestionar-propiedades')) {
+            throw new PublicError(403, 'No tienes permisos para realizar esta acción.');
+          }
+          return crearCasa(q, cuenta.cuentaId, input, { ahora });
+        });
+        return json(res, 201, creada);
       }
       const postRoutes = ['/api/solicitudes','/api/registro','/api/sesiones','/api/verificacion/solicitar','/api/verificacion/confirmar','/api/recuperacion/solicitar','/api/recuperacion/confirmar'];
       if (req.method !== 'POST' || !postRoutes.includes(path)) throw new PublicError(404,'Página no encontrada.');

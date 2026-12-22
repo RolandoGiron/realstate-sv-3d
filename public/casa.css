@@ -17,4 +17,9 @@ header{background:var(--cream)}.top{display:flex;align-items:center;justify-cont
 .field input[aria-invalid="true"],.field select[aria-invalid="true"],.field textarea[aria-invalid="true"]{border-color:#8d4028}
 #perfil-msg:not(:empty),#verificacion-msg:not(:empty){margin-top:12px;overflow-wrap:anywhere}
 #perfil-correo{overflow-wrap:anywhere}
+/* Formulario de publicación: importe y vista previa del anuncio. */
+.precio{font-size:clamp(1.7rem,4vw,2.3rem);font-weight:650;margin:2px 0 4px;overflow-wrap:anywhere}
+#previa-titulo{font-family:"DM Serif Text",Georgia,serif;font-size:1.45rem;line-height:1.15;margin:14px 0 6px;overflow-wrap:anywhere}
+#previa-descripcion{white-space:pre-line;overflow-wrap:anywhere}
+#publicar-msg:not(:empty){margin-top:12px;overflow-wrap:anywhere}
 @media(max-width:720px){.panel{grid-template-columns:1fr;gap:22px}.panel-cards{gap:14px}.grupo{padding:12px 12px 2px}}
