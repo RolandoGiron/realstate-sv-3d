@@ -40,9 +40,9 @@ function peticion(server) {
   };
 }
 
-function crearServidor({ pool = null } = {}) {
+function crearServidor({ pool = null, mediosMuestra = false } = {}) {
   const dir = mkdtempSync(join(process.env.TEST_TMP || tmpdir(), 't018-'));
-  const settings = readSettings({ DATA_DIR: dir, SITE_ORIGIN: ORIGEN, MAIL_FROM: REMITENTE });
+  const settings = readSettings({ DATA_DIR: dir, SITE_ORIGIN: ORIGEN, MAIL_FROM: REMITENTE, CASA_MEDIOS_MUESTRA: mediosMuestra ? "1" : "0" });
   const correo = {
     async enviarVerificacion() {},
     async enviarRecuperacion() {}
@@ -55,7 +55,7 @@ function crearServidor({ pool = null } = {}) {
   return { dir, settings, server, request: peticion(server) };
 }
 
-async function conEntorno(trabajo) {
+async function conEntorno(trabajo, { mediosMuestra = false } = {}) {
   const nombre = 't018_' + randomBytes(6).toString('hex');
   const admin = createPool(urlBase);
   const direccion = new URL(urlBase);
@@ -68,7 +68,7 @@ async function conEntorno(trabajo) {
     creado = true;
     pool = createPool({ connectionString: direccion.href, max: 12 });
     await migrar(pool);
-    contexto = crearServidor({ pool });
+    contexto = crearServidor({ pool, mediosMuestra });
     const { request, settings } = contexto;
     const json = (ruta, metodo, payload, { ip = '203.0.113.10', headers = {} } = {}) => request(ruta, {
       method: metodo,

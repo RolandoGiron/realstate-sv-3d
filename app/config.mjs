@@ -71,7 +71,9 @@ export function readSettings(env = process.env) {
   const r2 = hayConfiguracionR2(env)
     ? resumenAlmacenamiento(leerConfiguracionAlmacenamiento(env, { siteOrigin: site.origin }))
     : null;
-  return { house, media, port, origin:site.origin, host:env.HOST || '127.0.0.1', dir:resolve(root, env.DATA_DIR || 'data'), proxy:env.TRUST_CADDY === '1', correoRemitente, smtpUrl: smtpEntrada || '', r2 };
+  const medioMuestra = house.demostracion && env.CASA_MEDIOS_MUESTRA === "1"
+    ? "/media/muestra/portada.jpg" : null;
+  return { medioMuestra, house, media, port, origin:site.origin, host:env.HOST || '127.0.0.1', dir:resolve(root, env.DATA_DIR || 'data'), proxy:env.TRUST_CADDY === '1', correoRemitente, smtpUrl: smtpEntrada || '', r2 };
 }
 
 export function consentText(house) {

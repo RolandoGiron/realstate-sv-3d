@@ -1,3 +1,4 @@
+import { datosPrevia, enviarRevision } from './app/envios.mjs';
 import { createServer } from 'node:http';
 import { createReadStream, statSync } from 'node:fs';
 import { join, extname } from 'node:path';
@@ -5,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { isIP } from 'node:net';
 import { createHash } from 'node:crypto';
 import { readSettings, root } from './app/config.mjs';
-import { page, registroPage, ingresarPage, verificacionPage, recuperacionPage, panelPage, adminPage, misPropiedadesPage, publicarPage } from './app/pagina.mjs';
+import { page, registroPage, ingresarPage, verificacionPage, recuperacionPage, panelPage, adminPage, misPropiedadesPage, publicarPage, previsualizarPage } from './app/pagina.mjs';
 import { crearAdaptadorCorreo, crearTransporteSmtp, crearTransporteArchivo } from './app/correo.mjs';
 import { createPool, databaseUrl } from './app/db.mjs';
 import {
@@ -45,7 +46,7 @@ function politicaCsp(r2) {
   ].join('; ');
 }
 
-const staticNames = new Map(['casa.css','casa.js','visor.js','registro.js','cuenta.js','sesion.js','perfil.js','moneda.js','publicar.js'].map(f => ['/' + f, join(root,'public',f)]));
+const staticNames = new Map(['casa.css','casa.js','visor.js','registro.js','cuenta.js','sesion.js','perfil.js','moneda.js','publicar.js','enviar.js'].map(f => ['/' + f, join(root,'public',f)]));
 const mime = {'.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.png':'image/png'};
 const privateHeaders = {'Cache-Control':'no-store'};
 function json(res,status,data) {
@@ -201,6 +202,18 @@ export function createApp(settings = readSettings(), {
           return res.end(req.method === 'HEAD' ? undefined : documento);
         }
         // T-016: formulario de publicación. Solo se sirve con una sesión válida y activa.
+        const rutaPrevia = /^\/mis-propiedades\/([^/]+)\/previsualizar$/.exec(path);
+        if (rutaPrevia) {
+          const usuario = await usuarioDeSesion(req);
+          const datos = await obtenerPool().transaction(async q => {
+            const recurso = await autorizarCasa(usuario, rutaPrevia[1], 'leer', { consulta: q });
+            return datosPrevia(q, recurso);
+          });
+          res.writeHead(200, { ...privateHeaders, 'Content-Type': 'text/html; charset=utf-8', 'X-Robots-Tag': 'noindex' });
+          return res.end(req.method === 'HEAD' ? undefined : previsualizarPage({
+            ...datos, medio: settings.medioMuestra, csrfToken: tokenCsrfDeSolicitud(req)
+          }));
+        }
         const rutaEdicion = /^\/mis-propiedades\/([0-9a-f-]+)\/editar$/i.exec(path);
         if (path === '/publicar' || rutaEdicion) {
           const usuario = await usuarioDeSesion(req);
@@ -333,6 +346,19 @@ export function createApp(settings = readSettings(), {
           return crearCasa(q, cuenta.cuentaId, input, { ahora });
         });
         return json(res, 201, creada);
+      }
+      const rutaEnvio = /^\/api\/casas\/([^/]+)\/enviar$/.exec(path);
+      if (req.method === 'POST' && rutaEnvio) {
+        if (!origenPermitido(req, { requerido: true })) throw new PublicError(403, mensajeOrigen(path));
+        const usuario = await usuarioDeSesion(req);
+        if (!usuario) throw new PublicError(401, 'Inicia sesión para continuar.');
+        if (!csrfValido(req, tokenSesionDeSolicitud(req))) throw new PublicError(403, 'Falta o no coincide el token CSRF.');
+        const input = await body(req);
+        const respuesta = await obtenerPool().transaction(async q => {
+          const recurso = await autorizarCasa(usuario, rutaEnvio[1], 'publicar', { consulta: q, bloquear: 'actualizar' });
+          return enviarRevision(q, recurso, input, { ahora: clock(), medioMuestra: settings.medioMuestra });
+        });
+        return json(res, respuesta.repetida ? 200 : 201, respuesta);
       }
       const postRoutes = ['/api/solicitudes','/api/registro','/api/sesiones','/api/verificacion/solicitar','/api/verificacion/confirmar','/api/recuperacion/solicitar','/api/recuperacion/confirmar'];
       if (req.method !== 'POST' || !postRoutes.includes(path)) throw new PublicError(404,'Página no encontrada.');

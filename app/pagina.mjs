@@ -1,6 +1,6 @@
 import { consentText, consentVersion } from './config.mjs';
 import { DEPARTAMENTOS_SV } from './territorio.mjs';
-import { etiquetaOperacion, etiquetaUnidad, formatearImporte, OPERACIONES } from '../public/moneda.js';
+import { analizarImporte, etiquetaOperacion, etiquetaUnidad, formatearImporte, OPERACIONES } from '../public/moneda.js';
 
 const entities = {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'};
 export const esc = value => String(value ?? '').replace(/[&<>"']/g, letter => entities[letter]);
@@ -128,7 +128,7 @@ function inventarioPrivado({ casas, pagina, siguiente }) {
     return `<li><strong>${esc(casa.titulo)}</strong>
 <p>${esc(etiquetaOperacion(casa.operacion) || 'Operación pendiente')} · ${esc(importe)}</p>
 <p>${casa.publica ? 'Visible al público' : 'Sin publicación activa'} · ${esc(estados[casa.estado] || casa.estado)} · Revisión ${esc(casa.revision)}</p>
-${casa.estado === 'borrador' ? `<a href="/mis-propiedades/${id}/editar">Editar borrador</a>` : ''}
+${casa.estado === 'borrador' ? `<a href="/mis-propiedades/${id}/editar">Editar borrador</a> · <a href="/mis-propiedades/${id}/previsualizar">Previsualizar</a>` : ''}
 ${casa.publica ? `<a href="/api/casas/${id}">Enlace público</a>` : ''}</li>`;
   }).join('');
   return `<div id="mis-casas">${filas ? `<ul>${filas}</ul>` :
@@ -254,7 +254,7 @@ export function publicarPage({ house, origin, usuario, csrfToken = '', borrador 
 <p class="fine">${house.demostracion
     ? 'Esta es una ficha de demostración: usa datos ficticios.'
     : `La casa se guarda como borrador privado de tu cuenta (${esc(usuario?.rol || 'anunciante')}) hasta que la envíes a revisión.`}</p>
-<p><a href="/mis-propiedades">Volver a mis propiedades</a></p></div>
+<p><a href="/mis-propiedades">Volver a mis propiedades</a>${borrador ? ` · <a href="/mis-propiedades/${encodeURIComponent(borrador.casaId)}/previsualizar">Previsualizar borrador</a>` : ""}</p></div>
 <div class="panel-cards">
 <section class="card" aria-labelledby="titulo-anuncio"><h3 id="titulo-anuncio">Datos del anuncio</h3>
 <form id="publicar-formulario" method="post" action="${api}" data-api="${api}" data-csrf="${esc(csrfToken)}"${borrador ? ` data-borrador="${esc(JSON.stringify(borrador))}"` : ''}>
@@ -427,4 +427,37 @@ ${house.demostracion?'<p class="demo-note">Ficha de demostración. Usa datos fic
 <noscript><p>Activa JavaScript para reservar o registrar tus datos.${house.correoContacto?' También puedes escribir a '+esc(house.correoContacto)+'.':''}</p></noscript></div>
 </div></section></main><footer class="wrap"><span class="brand">Casa Abierta</span><span>${esc(house.zona)} · ${house.demostracion?'Demostración':'Venta directa'}</span></footer>
 </body></html>`;
+}
+
+export function previsualizarPage({ borrador, responsables, medio, csrfToken }) {
+  const id = encodeURIComponent(borrador.casaId);
+  const dias = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
+  const horarios = Array.from({ length: 4 }, (_, i) => `<fieldset><legend>Horario ${i + 1}</legend>
+<label>Día <select name="dia"><option value="">Sin asignar</option>${dias.map((dia, n) =>
+    `<option value="${n + 1}">${dia}</option>`).join('')}</select></label>
+<label>Desde <input name="desde" type="time"></label><label>Hasta <input name="hasta" type="time"></label></fieldset>`).join('');
+  return `<!doctype html><html lang="es-SV"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow">
+<title>Vista previa · Casa Abierta</title><link rel="stylesheet" href="/casa.css">
+<script type="module" src="/enviar.js"></script></head><body>
+<main class="wrap panel"><p><a href="/mis-propiedades">Mis propiedades</a> · <a href="/mis-propiedades/${id}/editar">Editar borrador</a></p>
+<h1>${esc(borrador.titulo)}</h1><p>${esc(borrador.descripcion)}</p>
+<p>${esc(etiquetaOperacion(borrador.operacion))} · ${esc(formatearImporte(analizarImporte(borrador.importe).centavos, borrador.operacion) || 'Importe pendiente')}</p>
+<p>${[borrador.departamento, borrador.municipio, borrador.zona].filter(Boolean).map(esc).join(' · ')}</p>
+<dl>${[['Dormitorios', borrador.dormitorios], ['Baños', borrador.banos], ['Parqueos', borrador.parqueos],
+    ['Terreno (m²)', borrador.areaTerrenoM2], ['Construcción (m²)', borrador.areaConstruccionM2]]
+      .map(([titulo, valor]) => `<dt>${titulo}</dt><dd>${esc(valor ?? 'Pendiente')}</dd>`).join('')}</dl>
+${medio ? `<figure><img src="${esc(medio)}" alt="Foto de muestra"><figcaption>Medio ficticio de ensayo</figcaption></figure>` : '<p>Agrega medios antes de enviar el anuncio.</p>'}
+<section class="card"><h2>Enviar a revisión</h2>
+<form id="enviar-revision" method="post" action="/api/casas/${id}/enviar"
+  data-version="${esc(borrador.versionId)}" data-revision="${esc(borrador.revision)}" data-csrf="${esc(csrfToken)}">
+<label class="field">Responsable <select name="responsableId" required><option value="">Elige un responsable</option>${responsables.map(r =>
+    `<option value="${esc(r.id)}">${esc(r.nombre)}</option>`).join('')}</select></label>
+<label class="field">Correo de contacto <input name="contacto" type="email" required maxlength="254"></label>
+<h3>Horarios de visita (El Salvador)</h3>${horarios}
+<p><label><input type="checkbox" name="anunciar" required> Tengo autorización para anunciar esta casa.</label></p>
+<p><label><input type="checkbox" name="distribuirMedios" required> Tengo permiso para distribuir estos medios.</label></p>
+<p><label><input type="checkbox" name="recibirContactos" required> Acepto recibir contactos sobre este anuncio.</label></p>
+<button class="button primary" type="submit"${medio ? '' : ' disabled'}>Enviar a revisión</button>
+<p id="envio-msg" role="status" aria-live="polite"></p></form></section></main></body></html>`;
 }
