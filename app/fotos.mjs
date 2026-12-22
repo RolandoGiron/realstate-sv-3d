@@ -148,3 +148,14 @@ export async function leerMiniatura(q, almacen, usuario, casaId, medioId) {
   if (!foto) throw new PublicError(404, 'Foto no encontrada.');
   return descargar(almacen, 'derivados', foto.variantes.miniatura.clave, 2 * 1024 * 1024);
 }
+
+
+export async function leerMiniaturaRevision(q, almacen, versionId, medioId) {
+  if (!idValido.test(versionId) || !idValido.test(medioId)) throw new PublicError(404, 'Foto no encontrada.');
+  const { rows: [foto] } = await q(
+    'SELECT f.variantes FROM solicitudes_revision s JOIN galeria_fotos g ON g.version_id = s.version_id JOIN fotos_procesadas f ON f.medio_id = g.medio_id WHERE s.version_id = $1 AND g.medio_id = $2',
+    [versionId, medioId]
+  );
+  if (!foto) throw new PublicError(404, 'Foto no encontrada.');
+  return descargar(almacen, 'derivados', foto.variantes.miniatura.clave, 2 * 1024 * 1024);
+}

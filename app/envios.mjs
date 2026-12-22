@@ -60,7 +60,17 @@ export async function enviarRevision(q, recurso, input, { ahora, medioMuestra })
       throw new PublicError(422, 'Confirma las tres autorizaciones del anuncio.');
     }
   }
-  if (!medioMuestra) throw new PublicError(422, 'Faltan medios listos para revisar.');
+  const { rows: fotos } = await q(
+    'SELECT medio_id::text AS id, portada FROM galeria_fotos WHERE version_id = $1 ORDER BY posicion', [borrador.versionId]
+  );
+  const { rows: videos } = await q(
+    "SELECT m.id::text AS id, j.estado FROM medios m LEFT JOIN trabajos_medios j ON j.medio_id = m.id WHERE m.version_id = $1 AND m.tipo IN ('video','video360') AND m.estado <> 'cancelado' ORDER BY m.creado_en,m.id",
+    [borrador.versionId]
+  );
+  if (videos.some(video => !['listo', 'requiere_revision'].includes(video.estado))) {
+    throw new PublicError(422, 'Espera a que el video termine o retíralo antes de enviar.');
+  }
+  if (!medioMuestra && !fotos.length && !videos.length) throw new PublicError(422, 'Faltan medios listos para revisar.');
   const horarios = validarHorarios(input.horarios);
   const contacto = typeof input.contacto === 'string' ? input.contacto.trim().toLowerCase() : '';
   if (!esCorreoValido(contacto)) throw new PublicError(422, 'Indica un correo válido de contacto.');
@@ -71,7 +81,8 @@ export async function enviarRevision(q, recurso, input, { ahora, medioMuestra })
   if (!responsable) throw new PublicError(422, 'Elige un responsable de tu cuenta.');
   const condiciones = {
     autorizaciones: { anunciar: true, distribuirMedios: true, recibirContactos: true },
-    responsable, contacto, horarios, zonaHoraria: 'America/El_Salvador', medioMuestra
+    responsable, contacto, horarios, zonaHoraria: 'America/El_Salvador',
+    medioMuestra: fotos.length || videos.length ? null : medioMuestra, fotos, videos
   };
   const { rowCount } = await q(
     "UPDATE versiones_anuncio SET estado = 'pendiente', responsable_id = $2, actualizado_en = $3 WHERE id = $1 AND estado = 'borrador' AND revision = $4",

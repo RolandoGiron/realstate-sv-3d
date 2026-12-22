@@ -39,7 +39,7 @@ export async function decidirRevision(q, actor, versionId, input, ahora) {
   if (decision === 'aprobar' && controles.some(campo => input.comprobaciones?.[campo] !== true)) {
     throw new PublicError(422, 'Confirma responsable, derechos, privacidad, ubicación y medios.');
   }
-  const { rows: [solicitud] } = await q('SELECT casa_id::text AS casa, revision FROM solicitudes_revision WHERE version_id = $1', [versionId]);
+  const { rows: [solicitud] } = await q('SELECT casa_id::text AS casa, revision, condiciones FROM solicitudes_revision WHERE version_id = $1', [versionId]);
   if (!solicitud) throw new PublicError(404, 'Revisión no encontrada.');
   const { rows: [anuncio] } = await q(
     'SELECT a.version_pendiente_id::text AS pendiente, a.version_aprobada_id::text AS aprobada FROM anuncios a JOIN casas c ON c.id = a.casa_id WHERE a.casa_id = $1 FOR UPDATE OF c, a',
@@ -49,6 +49,9 @@ export async function decidirRevision(q, actor, versionId, input, ahora) {
     throw new PublicError(409, 'La revisión ya cambió o fue resuelta.');
   }
   const publicar = decision === 'aprobar';
+  if (publicar && solicitud.condiciones.videos?.some(v => v.estado !== 'listo')) {
+    throw new PublicError(422, 'Pide una corrección del video cuya proyección no pudo confirmarse.');
+  }
   const { rowCount } = await q(
     "UPDATE versiones_anuncio SET estado = $2, aprobada_en = $3, actualizado_en = $4 WHERE id = $1 AND estado = 'pendiente' AND revision = $5",
     [versionId, publicar ? 'aprobada' : 'rechazada', publicar ? ahora : null, ahora, solicitud.revision]

@@ -1,5 +1,5 @@
 import { PublicError } from './registro.mjs';
-import { autorizarCasa } from './permisos.mjs';
+import { autorizarCasa, autorizarAdministrador } from './permisos.mjs';
 import { encolarVideo } from './trabajos-medios.mjs';
 import { ErrorAlmacenamiento } from './almacenamiento.mjs';
 
@@ -25,7 +25,7 @@ function tamanos(bytes) {
 
 function estado(medio, partes = []) {
   return { medioId: medio.id, estado: medio.estado, tipo: medio.tipo, diagnostico: medio.diagnostico_video ?? null, nombre: medio.nombre, bytes: Number(medio.bytes),
-    partesRecibidas: partes.map(({ numeroParte, bytes }) => ({ numeroParte, bytes })) };
+    huella: medio.huella_archivo ?? null, partesRecibidas: partes.map(({ numeroParte, bytes }) => ({ numeroParte, bytes })) };
 }
 
 async function permisos(almacen, medio, recibidas, solo) {
@@ -42,8 +42,10 @@ export async function iniciarMedio(q, almacen, usuario, input, ahora) {
   const nombre = typeof input?.nombre === 'string' ? input.nombre.trim() : '';
   const extension = nombre.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase();
   const bytes = input?.bytes;
+  const huella = input?.huella ?? null;
   if (!Object.hasOwn(formatos, tipo) || !nombre || nombre.length > 180 || /[\\/\u0000-\u001f]/.test(nombre)
       || !formatos[tipo].includes(extension) || !Number.isSafeInteger(bytes)
+      || (huella !== null && (typeof huella !== 'string' || !/^[a-f0-9]{64}$/.test(huella)))
       || bytes < 1 || bytes > (tipo === 'foto' ? 12 : 200) * MIB || !uuid.test(input?.versionId)) {
     throw new PublicError(422, 'Revisa el formato, el tamaño y la versión del archivo.');
   }
@@ -56,8 +58,8 @@ export async function iniciarMedio(q, almacen, usuario, input, ahora) {
   const carga = await almacen.iniciarCargaPorPartes({ extension });
   try {
     const { rows: [medio] } = await q(
-      'INSERT INTO medios (casa_id,cuenta_id,version_id,tipo,nombre,bytes,clave,carga_id,creado_en,actualizado_en) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9) RETURNING *',
-      [recurso.casaId, recurso.cuentaId, input.versionId, tipo, nombre, bytes, carga.clave, carga.uploadId, ahora]
+      'INSERT INTO medios (casa_id,cuenta_id,version_id,tipo,nombre,bytes,clave,carga_id,creado_en,actualizado_en,huella_archivo) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10) RETURNING *',
+      [recurso.casaId, recurso.cuentaId, input.versionId, tipo, nombre, bytes, carga.clave, carga.uploadId, ahora, huella]
     );
     return { ...estado(medio), partes: await permisos(almacen, medio, []) };
   } catch (error) {
@@ -66,13 +68,72 @@ export async function iniciarMedio(q, almacen, usuario, input, ahora) {
   }
 }
 
+async function situacion(q, medio) {
+  const { rows: [trabajo] } = await q(
+    'SELECT estado, error, resultado FROM trabajos_medios WHERE medio_id = $1', [medio.id]
+  );
+  const salidas = trabajo?.resultado?.salidas ?? {};
+  return { ...estado(medio), procesamiento: trabajo?.estado ?? null, fallo: trabajo?.error ?? null,
+    vista: Object.fromEntries(['portada','guiado','orientacion','costura'].filter(nombre => salidas[nombre])
+      .map(nombre => [nombre, '/api/medios/' + medio.id + '/vista/' + nombre])) };
+}
+
+async function medioEnviado(q, usuario, medio) {
+  if (usuario.rol !== 'administrador') throw new PublicError(404, 'Archivo no encontrado.');
+  await autorizarAdministrador(usuario, { consulta: q });
+  const { rows } = await q("SELECT 1 FROM solicitudes_revision WHERE version_id = $1 AND casa_id = $2", [medio.version_id, medio.casa_id]);
+  if (!rows.length) throw new PublicError(404, 'Archivo no encontrado.');
+}
+
+export async function listarVideos(q, usuario, casaId) {
+  const recurso = await autorizarCasa(usuario, casaId, 'medios', { consulta: q });
+  const { rows } = await q(
+    "SELECT * FROM medios WHERE casa_id = $1 AND cuenta_id = $2 AND version_id = $3 AND tipo IN ('video','video360') AND estado <> 'cancelado' ORDER BY creado_en,id",
+    [recurso.casaId, recurso.cuentaId, recurso.versionId]
+  );
+  return Promise.all(rows.map(medio => situacion(q, medio)));
+}
+
+export async function consultarVistaVideo(q, usuario, id, nombre) {
+  if (!idValidoParaVista(id, nombre)) throw new PublicError(404, 'Vista no encontrada.');
+  const { rows: [medio] } = await q("SELECT * FROM medios WHERE id = $1 AND estado = 'cargado'", [id]);
+  if (!medio) throw new PublicError(404, 'Vista no encontrada.');
+  if (medio.cuenta_id === usuario.cuentaId) {
+    await autorizarCasa(usuario, medio.casa_id, 'leer', { consulta: q });
+  } else await medioEnviado(q, usuario, medio);
+  const { rows: [trabajo] } = await q(
+    "SELECT resultado FROM trabajos_medios WHERE medio_id = $1 AND estado IN ('listo','requiere_revision')", [id]
+  );
+  const salida = trabajo?.resultado?.salidas?.[nombre];
+  if (!salida) throw new PublicError(404, 'Vista no encontrada.');
+  return salida;
+}
+
+function idValidoParaVista(id, nombre) {
+  return uuid.test(id) && ['portada','guiado','orientacion','costura'].includes(nombre);
+}
+
 export async function operarMedio(q, almacen, usuario, id, accion, input, ahora) {
   if (!uuid.test(id)) throw new PublicError(404, 'Archivo no encontrado.');
   const { rows: [enlace] } = await q('SELECT casa_id, cuenta_id FROM medios WHERE id = $1', [id]);
-  if (!enlace || enlace.cuenta_id !== usuario.cuentaId) throw new PublicError(404, 'Archivo no encontrado.');
+  if (!enlace) throw new PublicError(404, 'Archivo no encontrado.');
+  if (enlace.cuenta_id !== usuario.cuentaId) {
+    if (accion !== 'consultar') throw new PublicError(404, 'Archivo no encontrado.');
+    const { rows: [medio] } = await q('SELECT * FROM medios WHERE id = $1', [id]);
+    await medioEnviado(q, usuario, medio);
+    return situacion(q, medio);
+  }
   const recurso = await autorizarCasa(usuario, enlace.casa_id, 'medios', { consulta: q, bloquear: 'actualizar' });
   const { rows: [medio] } = await q('SELECT * FROM medios WHERE id = $1 FOR UPDATE', [id]);
-  editable(recurso, medio.version_id);
+  if (accion !== 'consultar' || medio.estado === 'subiendo') editable(recurso, medio.version_id);
+  if (accion === 'reintentar') {
+    const { rowCount } = await q(
+      "UPDATE trabajos_medios SET estado = 'pendiente', error = NULL, intentos = 0, disponible_en = $2 WHERE medio_id = $1 AND estado = 'fallido' AND resultado IS NULL",
+      [id, ahora]
+    );
+    if (!rowCount) throw new PublicError(409, 'El video no tiene un fallo temporal que se pueda reintentar.');
+    return situacion(q, medio);
+  }
   const args = argumentos(medio);
   if (accion === 'tipo') {
     if (medio.estado !== 'cargado' || !['video', 'video360'].includes(medio.tipo)
@@ -88,7 +149,13 @@ export async function operarMedio(q, almacen, usuario, id, accion, input, ahora)
   }
   if (accion === 'cancelar') {
     if (medio.estado === 'cancelado') return estado(medio);
-    if (medio.estado !== 'subiendo') throw new PublicError(409, 'La carga ya fue finalizada.');
+    if (medio.estado === 'cargado') {
+      if (medio.tipo === 'foto') throw new PublicError(409, 'Retira la foto desde la galería.');
+      await q("UPDATE trabajos_medios SET estado = 'fallido', error = 'CANCELADO', propietario = NULL, turno = NULL, vence_en = NULL WHERE medio_id = $1",
+        [id]);
+      await q("UPDATE medios SET estado = 'cancelado', actualizado_en = $2 WHERE id = $1", [id, ahora]);
+      return estado({ ...medio, estado: 'cancelado' });
+    }
     await almacen.abortarCargaPorPartes(args);
     // Si la finalización llegó al proveedor antes de que se confirmara la base, elimina la copia.
     await almacen.eliminar(args);
@@ -96,7 +163,7 @@ export async function operarMedio(q, almacen, usuario, id, accion, input, ahora)
     return estado({ ...medio, estado: 'cancelado' });
   }
   if (medio.estado === 'cancelado') throw new PublicError(409, 'La carga fue cancelada.');
-  if (medio.estado === 'cargado') return estado(medio);
+  if (medio.estado === 'cargado') return situacion(q, medio);
 
   const esperadas = tamanos(Number(medio.bytes));
   if (accion === 'finalizar') {

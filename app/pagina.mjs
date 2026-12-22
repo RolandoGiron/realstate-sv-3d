@@ -269,7 +269,7 @@ export function publicarPage({ house, origin, usuario, csrfToken = '', borrador 
 <title>${preview}Publicar una casa · Casa Abierta</title>
 <meta name="description" content="Formulario privado para anunciar una casa en venta o alquiler en Casa Abierta.">
 <meta name="robots" content="noindex,nofollow">
-<link rel="stylesheet" href="/casa.css"><script type="module" src="/publicar.js"></script><script type="module" src="/galeria.js"></script></head><body>
+<link rel="stylesheet" href="/casa.css"><script type="module" src="/publicar.js"></script><script type="module" src="/galeria.js"></script><script type="module" src="/carga-video.js"></script></head><body>
 <a class="skip" href="#publicar-formulario">Ir al formulario de publicación</a>
 <header><div class="wrap top"><a class="brand" href="/"><i class="brand-mark" aria-hidden="true"></i>Casa Abierta</a>
 <nav aria-label="Navegación"><a href="/">Inicio</a><a href="/mis-propiedades">Mis propiedades</a><a href="/publicar" aria-current="page">Publicar</a></nav></div></header>
@@ -314,7 +314,13 @@ ${borrador ? `<section id="galeria-fotos" data-casa="${esc(borrador.casaId)}"
   data-version="${esc(borrador.versionId)}" data-csrf="${esc(csrfToken)}">
 <h3>Fotos de la casa</h3><p>JPG, PNG o WebP. Hasta 12 MB por foto.</p>
 <label>Elegir fotos <input id="galeria-archivos" type="file" accept="image/jpeg,image/png,image/webp" multiple></label>
-<ol id="galeria-lista"></ol><p id="galeria-mensaje" role="status" aria-live="polite"></p></section>` : ''}</section>
+<ol id="galeria-lista"></ol><p id="galeria-mensaje" role="status" aria-live="polite"></p></section><section id="carga-video" data-casa="${esc(borrador.casaId)}" data-version="${esc(borrador.versionId)}" data-csrf="${esc(csrfToken)}">
+<h3>Video del anuncio</h3><p>MP4, MOV o WebM, hasta 200 MB y cinco minutos.</p>
+<label>Proyección <select id="video-tipo"><option value="video">Video convencional</option><option value="video360">Video 360°</option></select></label>
+<label>Seleccionar video <input id="video-archivo" type="file" accept=".mp4,.mov,.webm" disabled></label>
+<p id="video-estado" role="status" aria-live="polite"></p>
+<progress id="video-progreso" value="0" max="1" aria-label="Bytes transferidos" hidden></progress>
+<div id="video-acciones"></div><div id="video-vista"></div></section>` : ''}</section>
 <section class="card" aria-labelledby="titulo-previa"><h3 id="titulo-previa">Vista previa del anuncio</h3>
 <p class="kicker" id="previa-operacion">${esc(etiquetaOperacion(inicial))}</p>
 <p class="precio" id="previa-importe">—</p>
@@ -460,7 +466,7 @@ ${house.demostracion?'<p class="demo-note">Ficha de demostración. Usa datos fic
 </body></html>`;
 }
 
-export function previsualizarPage({ borrador, responsables, medio, fotos = [], csrfToken }) {
+export function previsualizarPage({ borrador, responsables, medio, fotos = [], videos = [], csrfToken }) {
   const id = encodeURIComponent(borrador.casaId);
   const dias = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
   const horarios = Array.from({ length: 4 }, (_, i) => `<fieldset><legend>Horario ${i + 1}</legend>
@@ -478,9 +484,12 @@ export function previsualizarPage({ borrador, responsables, medio, fotos = [], c
 <dl>${[['Dormitorios', borrador.dormitorios], ['Baños', borrador.banos], ['Parqueos', borrador.parqueos],
     ['Terreno (m²)', borrador.areaTerrenoM2], ['Construcción (m²)', borrador.areaConstruccionM2]]
       .map(([titulo, valor]) => `<dt>${titulo}</dt><dd>${esc(valor ?? 'Pendiente')}</dd>`).join('')}</dl>
-${medio ? `<figure><img src="${esc(medio)}" alt="Foto de muestra"><figcaption>Medio ficticio de ensayo</figcaption></figure>` : '<p>Agrega medios antes de enviar el anuncio.</p>'}
+${medio && !fotos.length && !videos.length ? `<figure><img src="${esc(medio)}" alt="Foto de muestra"><figcaption>Medio ficticio de ensayo</figcaption></figure>` : fotos.length || videos.length ? '' : '<p>Agrega medios antes de enviar el anuncio.</p>'}
 ${fotos.length ? `<section><h2>Fotos del borrador</h2><ul>${fotos.map(foto =>
   `<li><img src="${esc(foto.url)}" alt="${esc(foto.nombre)}">${foto.portada ? ' · Portada' : ''}</li>`).join('')}</ul></section>` : ''}
+${videos.map(fila => fila.vista?.guiado
+  ? `<video src="${esc(fila.vista.guiado)}" controls playsinline preload="metadata"></video>`
+  : `<p>${esc(fila.nombre)} · ${fila.procesamiento === 'requiere_revision' ? 'Proyección pendiente de revisión' : 'Procesamiento pendiente'}</p>`).join('')}
 <section class="card"><h2>Enviar a revisión</h2>
 <form id="enviar-revision" method="post" action="/api/casas/${id}/enviar"
   data-version="${esc(borrador.versionId)}" data-revision="${esc(borrador.revision)}" data-csrf="${esc(csrfToken)}">
@@ -491,7 +500,7 @@ ${fotos.length ? `<section><h2>Fotos del borrador</h2><ul>${fotos.map(foto =>
 <p><label><input type="checkbox" name="anunciar" required> Tengo autorización para anunciar esta casa.</label></p>
 <p><label><input type="checkbox" name="distribuirMedios" required> Tengo permiso para distribuir estos medios.</label></p>
 <p><label><input type="checkbox" name="recibirContactos" required> Acepto recibir contactos sobre este anuncio.</label></p>
-<button class="button primary" type="submit"${medio ? '' : ' disabled'}>Enviar a revisión</button>
+<button class="button primary" type="submit"${medio || fotos.length || videos.some(v => ['listo','requiere_revision'].includes(v.procesamiento)) ? '' : ' disabled'}>Enviar a revisión</button>
 <p id="envio-msg" role="status" aria-live="polite"></p></form></section></main></body></html>`;
 }
 
@@ -512,6 +521,12 @@ export function revisionPage({ revision, csrfToken }) {
 <ul>${horarios}</ul>
 <p>Autorizaciones registradas: ${Object.entries(condiciones.autorizaciones).filter(([, valor]) => valor === true).map(([campo]) => esc(campo)).join(', ')}</p>
 ${condiciones.medioMuestra === '/media/muestra/portada.jpg' ? '<img src="/media/muestra/portada.jpg" alt="Foto de muestra">' : ''}
+${(condiciones.fotos || []).map(f => `<img width="240" src="/api/admin/revisiones/${encodeURIComponent(revision.versionId)}/fotos/${encodeURIComponent(f.id)}" alt="${f.portada ? 'Portada' : 'Foto del anuncio'}">`).join('')}
+${(condiciones.videos || []).map(v => v.estado === 'listo'
+  ? `<video src="/api/medios/${encodeURIComponent(v.id)}/vista/guiado" controls playsinline preload="metadata"></video>`
+  : `<p>La proyección 360° no se pudo confirmar. Revisa las vistas y pide una corrección.</p>
+<img width="240" src="/api/medios/${encodeURIComponent(v.id)}/vista/orientacion" alt="Orientación inicial">
+<img width="240" src="/api/medios/${encodeURIComponent(v.id)}/vista/costura" alt="Costura del panorama">`).join('')}
 ${revision.decision ? `<p>Decisión: ${esc(revision.decision)} · ${esc(revision.motivo)}</p>` :
     `<form data-moderar method="post" action="/api/admin/revisiones/${encodeURIComponent(revision.versionId)}/decision"
   data-csrf="${esc(csrfToken)}" data-revision="${esc(revision.revision)}">

@@ -1,5 +1,6 @@
-import { leerGaleria, leerMiniatura, ordenarGaleria, procesarFoto } from './app/fotos.mjs';
-import { iniciarMedio, operarMedio } from './app/medios.mjs';
+import { Readable } from 'node:stream';
+import { leerGaleria, leerMiniatura, leerMiniaturaRevision, ordenarGaleria, procesarFoto } from './app/fotos.mjs';
+import { iniciarMedio, operarMedio, listarVideos, consultarVistaVideo } from './app/medios.mjs';
 import { atenderReporte, colaModeracion, decidirRevision, leerRevision, registrarReporte } from './app/moderacion.mjs';
 import { datosPrevia, enviarRevision } from './app/envios.mjs';
 import { createServer } from 'node:http';
@@ -50,7 +51,7 @@ function politicaCsp(r2) {
   ].join('; ');
 }
 
-const staticNames = new Map(['casa.css','casa.js','visor.js','registro.js','cuenta.js','sesion.js','perfil.js','moneda.js','publicar.js','enviar.js','moderacion.js','galeria.js'].map(f => ['/' + f, join(root,'public',f)]));
+const staticNames = new Map(['casa.css','casa.js','visor.js','registro.js','cuenta.js','sesion.js','perfil.js','moneda.js','publicar.js','enviar.js','moderacion.js','galeria.js','carga-video.js','carga-reanudable.js'].map(f => ['/' + f, join(root,'public',f)]));
 const mime = {'.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.png':'image/png'};
 const privateHeaders = {'Cache-Control':'no-store'};
 function json(res,status,data) {
@@ -175,6 +176,16 @@ export function createApp(settings = readSettings(), {
             throw new PublicError(403, 'Falta o no coincide el token CSRF.');
           }
         }
+        const fotoRevision = /^\/api\/admin\/revisiones\/([^/]+)\/fotos\/([^/]+)$/.exec(path);
+        if (req.method === 'GET' && fotoRevision) {
+          if (!almacen) throw new PublicError(503, 'Las fotos no están habilitadas.');
+          const foto = await obtenerPool().transaction(async q => {
+            await autorizarAdministrador(usuario, { consulta: q });
+            return leerMiniaturaRevision(q, almacen, fotoRevision[1], fotoRevision[2]);
+          });
+          res.writeHead(200, { ...privateHeaders, 'Content-Type': 'image/jpeg', 'Content-Length': foto.length });
+          return res.end(foto);
+        }
         const decision = /^\/api\/admin\/revisiones\/([^/]+)\/decision$/.exec(path);
         const reporte = /^\/api\/admin\/reportes\/([^/]+)\/atender$/.exec(path);
         if (req.method === 'POST' && (decision || reporte)) {
@@ -230,7 +241,40 @@ export function createApp(settings = readSettings(), {
           : ordenarGaleria(q, usuario, casaId, input));
         return json(res, 200, { fotos });
       }
-      const rutaMedio = /^\/api\/medios\/([^/]+)(?:\/(renovar|finalizar|tipo))?$/.exec(path);
+      const vistaVideo = /^\/api\/medios\/([^/]+)\/vista\/([^/]+)$/.exec(path);
+      if (req.method === 'GET' && vistaVideo) {
+        const usuario = await usuarioDeSesion(req);
+        if (!usuario) throw new PublicError(401, 'Inicia sesión para continuar.');
+        if (!almacen) throw new PublicError(503, 'Los medios no están habilitados.');
+        const salida = await obtenerPool().transaction(q => consultarVistaVideo(q, usuario, vistaVideo[1], vistaVideo[2]));
+        const { url: temporal } = await almacen.crearLecturaTemporal({ tipo: 'derivados', clave: salida.clave, ttlSegundos: 45 });
+        const rango = req.headers.range;
+        if (rango && !/^bytes=(?:\d+-\d*|-\d+)$/.test(rango)) throw new PublicError(416, 'Rango no válido.');
+        const respuesta = await fetch(temporal, {
+          headers: rango ? { Range: rango } : {}, signal: AbortSignal.timeout(90000), redirect: 'error'
+        });
+        if (![200,206,416].includes(respuesta.status) || !respuesta.body) {
+          throw new PublicError(502, 'El video no está disponible.');
+        }
+        const headers = { ...privateHeaders, 'Content-Type': vistaVideo[2] === 'guiado' ? 'video/mp4' : 'image/jpeg',
+          'Accept-Ranges': 'bytes' };
+        for (const nombre of ['content-length','content-range']) {
+          const valor = respuesta.headers.get(nombre);
+          if (valor) headers[nombre] = valor;
+        }
+        res.writeHead(respuesta.status, headers);
+        const origen = Readable.fromWeb(respuesta.body);
+        res.on('close', () => origen.destroy());
+        origen.on('error', () => res.destroy()).pipe(res);
+        return;
+      }
+      if (req.method === 'GET' && path === '/api/medios') {
+        const usuario = await usuarioDeSesion(req);
+        if (!usuario) throw new PublicError(401, 'Inicia sesión para continuar.');
+        const videos = await obtenerPool().transaction(q => listarVideos(q, usuario, url.searchParams.get('casaId')));
+        return json(res, 200, { videos });
+      }
+      const rutaMedio = /^\/api\/medios\/([^/]+)(?:\/(renovar|finalizar|tipo|reintentar))?$/.exec(path);
       const inicioMedio = req.method === 'POST' && path === '/api/medios';
       const accionMedio = rutaMedio && (
         (req.method === 'GET' && !rutaMedio[2] && 'consultar') ||
@@ -286,7 +330,8 @@ export function createApp(settings = readSettings(), {
           const usuario = await usuarioDeSesion(req);
           const datos = await obtenerPool().transaction(async q => {
             const recurso = await autorizarCasa(usuario, rutaPrevia[1], 'leer', { consulta: q });
-            return { ...await datosPrevia(q, recurso), fotos: await leerGaleria(q, recurso.versionId, recurso.casaId) };
+            return { ...await datosPrevia(q, recurso), fotos: await leerGaleria(q, recurso.versionId, recurso.casaId),
+              videos: await listarVideos(q, usuario, recurso.casaId) };
           });
           res.writeHead(200, { ...privateHeaders, 'Content-Type': 'text/html; charset=utf-8', 'X-Robots-Tag': 'noindex' });
           return res.end(req.method === 'HEAD' ? undefined : previsualizarPage({
