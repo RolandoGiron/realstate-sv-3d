@@ -1,7 +1,7 @@
 import { createPool, databaseUrl } from './db.mjs';
 import { PublicError } from './registro.mjs';
 import { buscarDepartamento, buscarMunicipio } from './territorio.mjs';
-import { MONEDA, OPERACIONES, analizarImporte, unidadDeOperacion } from '../public/moneda.js';
+import { MONEDA, OPERACIONES, analizarImporte, importeDeCentavos, unidadDeOperacion } from '../public/moneda.js';
 
 // Lectura pública de una casa. Devuelve la versión aprobada y disponible con los
 // identificadores internos que el servidor necesita (versionId y responsableId). La ruta
@@ -466,4 +466,211 @@ export async function crearCasa(consulta, cuentaId, input, { ahora = new Date() 
   ]);
   if (!version) throw new Error('La casa creada no tiene su versión inicial.');
   return { casaId: casa.casaId, versionId: version.versionId, revision: version.revision };
+}
+
+// T-018: borradores. La lectura privada y la escritura parcial trabajan siempre sobre la
+// versión editable (la última versión de la casa, solo si está en estado «borrador»). El
+// cliente envía versionId y revision: si otra pestaña guardó primero, la revisión ya no
+// coincide y la respuesta 409 entrega la copia actual para conservar las entradas locales.
+export const MENSAJES_BORRADOR = Object.freeze({
+  versionId: 'Indica la versión del borrador.',
+  revision: 'Indica la revisión del borrador.',
+  campos: 'Envía al menos un campo del anuncio para actualizar.',
+  noEditable: 'La versión ya no es un borrador editable.',
+  version: 'La versión del borrador cambió en otra sesión. Recupera la copia actual sin perder tus cambios pendientes.',
+  revision: 'El borrador cambió en otra sesión. Recupera la copia actual sin perder tus cambios pendientes.'
+});
+
+export class ErrorConflictoBorrador extends PublicError {
+  constructor(mensaje, { tipo, esperada, actual, borrador = null }) {
+    super(409, mensaje);
+    this.name = 'ErrorConflictoBorrador';
+    this.conflicto = { tipo, esperada, actual };
+    this.borrador = borrador;
+  }
+}
+
+const SELECT_VERSION_EDITABLE = `
+  SELECT ve.id::text AS "versionId",
+         ve.casa_id::text AS "casaId",
+         ve.cuenta_id::text AS "cuentaId",
+         ve.numero,
+         ve.estado,
+         ve.titulo,
+         ve.descripcion,
+         ve.operacion,
+         ve.importe_centavos::text AS "importeCentavos",
+         ve.unidad,
+         ve.revision,
+         ve.departamento,
+         ve.municipio,
+         ve.zona,
+         ve.dormitorios,
+         ve.banos,
+         ve.parqueos,
+         ve.area_terreno_m2::text AS "areaTerrenoM2",
+         ve.area_construccion_m2::text AS "areaConstruccionM2"
+  FROM versiones_anuncio ve
+  WHERE ve.casa_id = $1::uuid AND ve.cuenta_id = $2::uuid
+  ORDER BY ve.numero DESC, ve.id DESC
+  LIMIT 1
+`;
+
+// Copia privada del borrador con los mismos nombres que usa el formulario. El importe se
+// devuelve como texto decimal y las superficies con sus dos decimales guardados.
+export function vistaBorradorCasa(fila) {
+  return {
+    casaId: fila.casaId,
+    versionId: fila.versionId,
+    revision: fila.revision,
+    titulo: fila.titulo ?? null,
+    descripcion: fila.descripcion ?? null,
+    operacion: fila.operacion ?? null,
+    importe: fila.importeCentavos == null ? null : importeDeCentavos(Number(fila.importeCentavos)),
+    departamento: fila.departamento ?? null,
+    municipio: fila.municipio ?? null,
+    zona: fila.zona ?? null,
+    dormitorios: fila.dormitorios ?? null,
+    banos: fila.banos ?? null,
+    parqueos: fila.parqueos ?? null,
+    areaTerrenoM2: fila.areaTerrenoM2 ?? null,
+    areaConstruccionM2: fila.areaConstruccionM2 ?? null
+  };
+}
+
+function entradaDesdeBorrador(fila) {
+  const entrada = {};
+  if (fila.titulo != null) entrada.titulo = fila.titulo;
+  if (fila.descripcion != null) entrada.descripcion = fila.descripcion;
+  if (fila.operacion != null) entrada.operacion = fila.operacion;
+  if (fila.importeCentavos != null) entrada.importe = importeDeCentavos(Number(fila.importeCentavos));
+  for (const campo of CAMPOS_UBICACION) {
+    if (fila[campo] != null) entrada[campo] = fila[campo];
+  }
+  // Las cantidades vuelven al validador como texto, igual que las envía el formulario.
+  for (const campo of CAMPOS_CANTIDADES) {
+    if (fila[campo] != null) entrada[campo] = String(fila[campo]);
+  }
+  for (const campo of CAMPOS_AREAS) {
+    if (fila[campo] != null) entrada[campo] = fila[campo];
+  }
+  return entrada;
+}
+
+function validarControlBorrador(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new PublicError(422, 'Revisa los datos del borrador.');
+  }
+  const campos = {};
+  const valores = {};
+  const versionId = typeof input.versionId === 'string' && patronUuid.test(input.versionId)
+    ? input.versionId : null;
+  if (!versionId) {
+    campos.versionId = MENSAJES_BORRADOR.versionId;
+    valores.versionId = entradaConservada(input.versionId);
+  }
+  const revision = Number.isSafeInteger(input.revision) && input.revision >= 1
+    ? input.revision : null;
+  if (revision === null) {
+    campos.revision = MENSAJES_BORRADOR.revision;
+    valores.revision = entradaConservada(input.revision);
+  }
+  if (!CAMPOS_CASA_AMPLIADOS.some(campo => Object.hasOwn(input, campo))) {
+    campos.campos = MENSAJES_BORRADOR.campos;
+  }
+  if (Object.keys(campos).length) throw new ErrorCasa(campos, valores);
+  return { versionId, revision };
+}
+
+// Lectura privada del borrador editable. Una versión enviada, aprobada o rechazada ya no
+// es editable y responde 409 con su estado, sin devolver una copia como si fuera borrador.
+export async function obtenerBorradorCasa(consulta, recurso) {
+  if (!recurso || typeof recurso.casaId !== 'string' || typeof recurso.cuentaId !== 'string') {
+    throw new PublicError(404, 'Casa no encontrada.');
+  }
+  const { rows: [fila] } = await ejecutar(consulta, SELECT_VERSION_EDITABLE, [recurso.casaId, recurso.cuentaId]);
+  if (!fila) throw new PublicError(404, 'Casa no encontrada.');
+  if (fila.estado !== 'borrador') {
+    const actual = { versionId: fila.versionId, revision: fila.revision, estado: fila.estado };
+    throw new ErrorConflictoBorrador(MENSAJES_BORRADOR.noEditable, {
+      tipo: 'no-editable', esperada: null, actual, borrador: null
+    });
+  }
+  return vistaBorradorCasa(fila);
+}
+
+// Escritura parcial del borrador. Revalida y bloquea la casa con autorizarCasa dentro de la
+// transacción del llamador; después actualiza solo la versión editable cuya revisión coincide
+// y avanza el contador. Ante una revisión o versión desactualizada responde 409 con la copia
+// vigente para que el cliente pueda conservar localmente lo que había escrito.
+export async function guardarBorradorCasa(consulta, recurso, input, { ahora = new Date() } = {}) {
+  const { versionId, revision } = validarControlBorrador(input);
+  const momento = fechaValida(ahora);
+  if (!recurso || typeof recurso.casaId !== 'string' || typeof recurso.cuentaId !== 'string') {
+    throw new PublicError(404, 'Casa no encontrada.');
+  }
+  const { rows: [fila] } = await ejecutar(consulta,
+    `${SELECT_VERSION_EDITABLE} FOR UPDATE`, [recurso.casaId, recurso.cuentaId]);
+  if (!fila) throw new PublicError(404, 'Casa no encontrada.');
+  const actual = { versionId: fila.versionId, revision: fila.revision, estado: fila.estado };
+  const esperada = { versionId, revision };
+  if (fila.estado !== 'borrador') {
+    throw new ErrorConflictoBorrador(MENSAJES_BORRADOR.noEditable, {
+      tipo: 'no-editable', esperada, actual, borrador: null
+    });
+  }
+  if (fila.versionId !== versionId) {
+    throw new ErrorConflictoBorrador(MENSAJES_BORRADOR.version, {
+      tipo: 'version', esperada, actual, borrador: vistaBorradorCasa(fila)
+    });
+  }
+  if (fila.revision !== revision) {
+    throw new ErrorConflictoBorrador(MENSAJES_BORRADOR.revision, {
+      tipo: 'revision', esperada, actual, borrador: vistaBorradorCasa(fila)
+    });
+  }
+  // Los campos ausentes conservan el valor guardado; los enviados reemplazan el suyo. La
+  // ubicación sigue siendo un bloque y se valida con los valores que quedarán en la versión.
+  const { valores, campos } = validarCasa({ ...entradaDesdeBorrador(fila), ...input });
+  if (Object.keys(campos).length) throw new ErrorCasa(campos, valores);
+  const informado = campo => (Object.hasOwn(valores, campo) ? valores[campo] : null);
+  const { rows: [actualizada] } = await ejecutar(consulta, `
+    UPDATE versiones_anuncio
+    SET titulo = $4,
+        descripcion = $5,
+        operacion = $6,
+        importe_centavos = $7,
+        unidad = $8,
+        moneda = $9,
+        revision = revision + 1,
+        actualizado_en = $10,
+        departamento = $11,
+        municipio = $12,
+        zona = $13,
+        dormitorios = $14,
+        banos = $15,
+        parqueos = $16,
+        area_terreno_m2 = $17::numeric,
+        area_construccion_m2 = $18::numeric
+    WHERE id = $1::uuid
+      AND casa_id = $2::uuid
+      AND cuenta_id = $3::uuid
+      AND estado = 'borrador'
+      AND revision = $19
+    RETURNING revision
+  `, [
+    fila.versionId, recurso.casaId, recurso.cuentaId,
+    valores.titulo, valores.descripcion, valores.operacion,
+    valores.importeCentavos, valores.unidad, MONEDA, momento,
+    informado('departamento'), informado('municipio'), informado('zona'),
+    informado('dormitorios'), informado('banos'), informado('parqueos'),
+    informado('areaTerrenoM2'), informado('areaConstruccionM2'),
+    revision
+  ]);
+  if (!actualizada) {
+    throw new ErrorConflictoBorrador(MENSAJES_BORRADOR.revision, {
+      tipo: 'revision', esperada, actual, borrador: vistaBorradorCasa(fila)
+    });
+  }
+  return { casaId: recurso.casaId, versionId: fila.versionId, revision: actualizada.revision };
 }

@@ -20,8 +20,11 @@ import {
   tokenCsrfDeSolicitud, csrfValido, cookieSesion, cookieSesionExpirada
 } from './app/sesiones.mjs';
 import { openRecords, PublicError, saveEntry, slotsFor, validateEntry } from './app/registro.mjs';
-import { obtenerCasaPublica, vistaPublicaCasa, crearCasa } from './app/propiedades.mjs';
-import { autorizarAdministrador, exigirCuentaActiva } from './app/permisos.mjs';
+import {
+  obtenerCasaPublica, vistaPublicaCasa, crearCasa,
+  obtenerBorradorCasa, guardarBorradorCasa
+} from './app/propiedades.mjs';
+import { autorizarAdministrador, autorizarCasa, exigirCuentaActiva } from './app/permisos.mjs';
 import { directivasCspAlmacenamiento } from './app/almacenamiento.mjs';
 
 function politicaCsp(r2) {
@@ -202,6 +205,21 @@ export function createApp(settings = readSettings(), {
           res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
           return res.end(req.method === 'HEAD' ? undefined : documento);
         }
+        // T-018: lectura privada del borrador editable. Responde sin-store para que ninguna
+        // caché compartida guarde los datos privados del anunciante.
+        const rutaBorrador = /^\/api\/casas\/([^/]+)\/borrador$/.exec(path);
+        if (rutaBorrador) {
+          let casaId;
+          try { casaId = decodeURIComponent(rutaBorrador[1]); }
+          catch { throw new PublicError(404, 'Casa no encontrada.'); }
+          const usuario = await usuarioDeSesion(req);
+          if (!usuario) throw new PublicError(401, 'Inicia sesión para continuar.');
+          const borrador = await obtenerPool().transaction(async q => {
+            const recurso = await autorizarCasa(usuario, casaId, 'leer', { consulta: q });
+            return obtenerBorradorCasa(q, recurso);
+          });
+          return json(res, 200, borrador);
+        }
         if (path === '/verificar' || path === '/recuperar') {
           const token = url.searchParams.get('token') || '';
           const documento = path === '/verificar'
@@ -258,6 +276,31 @@ export function createApp(settings = readSettings(), {
           return guardarPerfil(q, cuenta.cuentaId, input, { ahora });
         });
         return json(res, 200, { perfil, mensaje: 'Perfil guardado.' });
+      }
+      // T-018: escritura parcial del borrador. Exige origen, sesión y token CSRF; dentro de la
+      // transacción se revalida y bloquea la casa con autorizarCasa y solo se actualiza la
+      // versión editable cuya revisión coincide.
+      const rutaCasaEdicion = /^\/api\/casas\/([^/]+)$/.exec(path);
+      if (req.method === 'PATCH' && rutaCasaEdicion) {
+        if (!origenPermitido(req, { requerido: true })) {
+          throw new PublicError(403, 'Abre el borrador desde esta página.');
+        }
+        const token = tokenSesionDeSolicitud(req);
+        const usuario = await usuarioDeSesion(req);
+        if (!usuario || !token) throw new PublicError(401, 'Inicia sesión para continuar.');
+        if (!csrfValido(req, token)) throw new PublicError(403, 'Falta o no coincide el token CSRF.');
+        let casaId;
+        try { casaId = decodeURIComponent(rutaCasaEdicion[1]); }
+        catch { throw new PublicError(404, 'Casa no encontrada.'); }
+        const input = await body(req, 128 * 1024);
+        const ahora = clock();
+        const resultado = await obtenerPool().transaction(async q => {
+          const recurso = await autorizarCasa(usuario, casaId, 'editar', {
+            consulta: q, bloquear: 'actualizar'
+          });
+          return guardarBorradorCasa(q, recurso, input, { ahora });
+        });
+        return json(res, 200, resultado);
       }
       // T-016: alta de una casa. Exige origen, sesión y token CSRF; la cuenta se revalida y
       // bloquea dentro de la transacción y el permiso se comprueba en PostgreSQL. El cuerpo
@@ -367,6 +410,15 @@ export function createApp(settings = readSettings(), {
       // Un rechazo de perfil conserva los valores válidos y asocia cada mensaje a su campo.
       if (publico && err.campos) cuerpo.campos = err.campos;
       if (publico && err.valores) cuerpo.valores = err.valores;
+      // Un conflicto de borrador entrega la copia actual y pide conservar las entradas locales.
+      if (publico && err.conflicto) {
+        cuerpo.conflicto = err.conflicto;
+        cuerpo.borrador = err.borrador ?? null;
+        if (err.borrador) {
+          cuerpo.recuperarCopiaActual = true;
+          cuerpo.conservarEntradasLocales = true;
+        }
+      }
       json(res,publico ? err.status : 500,cuerpo);
     }
   });
