@@ -24,7 +24,7 @@ export function portal(titulo, contenido) {
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <title>${esc(titulo)} · Casa Abierta</title><link rel="stylesheet" href="/casa.css"></head>
     <body><a class="skip" href="#contenido">Ir al contenido</a>
-    <header class="top wrap"><a class="brand" href="/"><span class="brand-mark"></span>Casa Abierta</a>
+    <header class="top wrap cabecera-portal"><a class="brand" href="/"><span class="brand-mark"></span>Casa Abierta</a>
     <nav><a href="/ingresar">Ingresar</a><a class="button light" href="/publicar">Publicar casa</a></nav></header>
     <main class="wrap portal" id="contenido">${contenido}</main></body></html>`;
 }

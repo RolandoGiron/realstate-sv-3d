@@ -366,6 +366,10 @@ export function createApp(settings = readSettings(), {
         const rutaEdicion = /^\/mis-propiedades\/([0-9a-f-]+)\/editar$/i.exec(path);
         if (path === '/publicar' || rutaEdicion) {
           const usuario = await usuarioDeSesion(req);
+          if (!usuario && path === '/publicar' && req.headers.accept?.includes('text/html')) {
+            res.writeHead(303, { ...privateHeaders, Location: '/ingresar?para=publicar' });
+            return res.end();
+          }
           await exigirCuentaActiva(usuario, { obtenerPool });
           const borrador = rutaEdicion ? await obtenerPool().transaction(async q => {
             const recurso = await autorizarCasa(usuario, rutaEdicion[1], 'editar', { consulta: q });

@@ -39,3 +39,9 @@ header{background:var(--cream)}.top{display:flex;align-items:center;justify-cont
 .resumen-casa div { margin-top: auto; display: flex; justify-content: space-between; border-top: 1px solid var(--line); padding-top: 12px; font-size: .9rem }
 .paginas { margin-block: 26px; justify-content: center }
 .paginas a:first-child { display: inline-block }
+.cabecera-portal nav a:first-child { display: inline-block }
+@media (max-width: 440px) {
+  .cabecera-portal { flex-wrap: wrap; padding-block: 12px }
+  .cabecera-portal nav { flex: 1; justify-content: flex-end; white-space: nowrap }
+  .cabecera-portal .button { font-size: .84rem; padding: 8px 10px; min-height: 44px }
+}

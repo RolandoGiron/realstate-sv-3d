@@ -805,6 +805,8 @@ const mediosCatalogo = `
       EXISTS (SELECT 1 FROM decisiones_revision d
               WHERE d.version_id = ve.id AND d.decision = 'aprobar') AS "textoRevisado"
     ${anunciosVisibles}
+      AND ve.operacion IS NOT NULL AND ve.importe_centavos IS NOT NULL
+      AND ve.departamento IS NOT NULL AND ve.municipio IS NOT NULL AND ve.zona IS NOT NULL
       AND NOT starts_with(current_schema(), 'muestra_')
       AND NOT EXISTS (SELECT 1 FROM solicitudes_revision s WHERE s.version_id = ve.id
                       AND s.condiciones->>'medioMuestra' IS NOT NULL)
@@ -813,9 +815,11 @@ const mediosCatalogo = `
     SELECT f.variantes
     FROM galeria_fotos g JOIN fotos_procesadas f ON f.medio_id = g.medio_id
     JOIN medios m ON m.id = g.medio_id AND m.version_id = f.version_id
-    WHERE g.version_id = c."versionId" AND g.portada
+    WHERE g.version_id = c."versionId"
       AND m.casa_id = c."casaId" AND m.cuenta_id = c.cuenta_id
       AND m.estado = 'cargado' AND m.tipo = 'foto' AND m.limpiado_en IS NULL
+      AND f.variantes#>>'{miniatura,clave}' IS NOT NULL
+    ORDER BY g.portada DESC, g.posicion LIMIT 1
   ) foto ON true
   LEFT JOIN LATERAL (
     SELECT t.resultado->'salidas' AS salidas
@@ -838,16 +842,17 @@ export async function listarCatalogo(db, parametros) {
     throw new PublicError(400, 'Indica una página válida.');
   }
   const { rows } = await db.query(`
-    SELECT c.*, ${clavePortada} IS NOT NULL AS portada,
+    SELECT c.*,
       CASE WHEN video.salidas IS NULL THEN 'fotos' ELSE 'video' END AS recorrido
     ${mediosCatalogo}
+    WHERE ${clavePortada} IS NOT NULL
     ORDER BY c.aprobada_en DESC NULLS LAST, c."casaId" DESC
     LIMIT $1 OFFSET $2`, [limite + 1, (pagina - 1) * limite]);
   const casas = rows.slice(0, limite).map(fila => {
     const { casaId, versionId, alias, titulo, departamento, municipio, zona } = vistaPublicaCasa(fila);
     return { casaId, versionId, alias, titulo, departamento, municipio, zona,
       operacion: fila.operacion, importeCentavos: fila.importeCentavos === null ? null : Number(fila.importeCentavos),
-      recorrido: fila.recorrido, portada: fila.portada ? `/api/casas/${casaId}/portada/${versionId}` : null };
+      recorrido: fila.recorrido, portada: `/api/casas/${casaId}/portada/${versionId}` };
   });
   return { pagina, siguiente: rows.length > limite, casas };
 }

@@ -27,7 +27,8 @@ if (form && message && button) {
       }
       form.reset();
       message.textContent = result.mensaje || 'Sesión iniciada.';
-      window.location.assign('/mis-propiedades');
+      const publicar = new URLSearchParams(window.location.search).get('para') === 'publicar';
+      window.location.assign(publicar ? '/publicar' : '/mis-propiedades');
     } catch (error) {
       message.textContent = error instanceof TypeError
         ? 'Se interrumpió la conexión. Intenta de nuevo.'
