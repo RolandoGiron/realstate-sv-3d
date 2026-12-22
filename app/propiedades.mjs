@@ -321,7 +321,7 @@ function validarUbicacion(input, campos, valores) {
 // Valida el anuncio completo. Devuelve los valores aceptados y un mensaje por campo con
 // problema; un campo con error conserva en `valores` la entrada tal como llegó. Los campos
 // pendientes no aparecen en `valores`: la ausencia distingue el dato pendiente del cero.
-export function validarCasa(input) {
+export function validarCasa(input, { permitirImportePendiente = false } = {}) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new PublicError(422, 'Revisa los datos de la casa.');
   }
@@ -356,24 +356,28 @@ export function validarCasa(input) {
     valores.descripcion = descripcion;
   }
 
-  const operacionEntrada = input.operacion;
-  const operacion = typeof operacionEntrada === 'string' ? operacionEntrada.trim().toLowerCase() : '';
-  if (!OPERACIONES.includes(operacion)) {
-    campos.operacion = MENSAJES_CASA.operacion;
-    valores.operacion = entradaConservada(operacionEntrada);
-  } else {
-    valores.operacion = operacion;
-  }
+  // Operación e importe forman un bloque en PostgreSQL. Un borrador anterio
+  // puede conservar ambos pendientes, pero si se envía uno se validan juntos.
+  if (!permitirImportePendiente || Object.hasOwn(input, 'operacion') || Object.hasOwn(input, 'importe')) {
+    const operacionEntrada = input.operacion;
+    const operacion = typeof operacionEntrada === 'string' ? operacionEntrada.trim().toLowerCase() : '';
+    if (!OPERACIONES.includes(operacion)) {
+      campos.operacion = MENSAJES_CASA.operacion;
+      valores.operacion = entradaConservada(operacionEntrada);
+    } else {
+      valores.operacion = operacion;
+    }
 
-  const importeEntrada = input.importe;
-  const analizado = analizarImporte(importeEntrada);
-  if (analizado.error) {
-    campos.importe = MENSAJES_CASA.importe;
-    valores.importe = entradaConservada(importeEntrada);
-  } else {
-    valores.importe = entradaConservada(importeEntrada);
-    valores.importeCentavos = analizado.centavos;
-    valores.unidad = unidadDeOperacion(operacion);
+    const importeEntrada = input.importe;
+    const analizado = analizarImporte(importeEntrada);
+    if (analizado.error) {
+      campos.importe = MENSAJES_CASA.importe;
+      valores.importe = entradaConservada(importeEntrada);
+    } else {
+      valores.importe = entradaConservada(importeEntrada);
+      valores.importeCentavos = analizado.centavos;
+      valores.unidad = unidadDeOperacion(operacion);
+    }
   }
 
   validarUbicacion(input, campos, valores);
@@ -478,7 +482,7 @@ export const MENSAJES_BORRADOR = Object.freeze({
   campos: 'Envía al menos un campo del anuncio para actualizar.',
   noEditable: 'La versión ya no es un borrador editable.',
   version: 'La versión del borrador cambió en otra sesión. Recupera la copia actual sin perder tus cambios pendientes.',
-  revision: 'El borrador cambió en otra sesión. Recupera la copia actual sin perder tus cambios pendientes.'
+  conflictoRevision: 'El borrador cambió en otra sesión. Recupera la copia actual sin perder tus cambios pendientes.'
 });
 
 export class ErrorConflictoBorrador extends PublicError {
@@ -625,13 +629,15 @@ export async function guardarBorradorCasa(consulta, recurso, input, { ahora = ne
     });
   }
   if (fila.revision !== revision) {
-    throw new ErrorConflictoBorrador(MENSAJES_BORRADOR.revision, {
+    throw new ErrorConflictoBorrador(MENSAJES_BORRADOR.conflictoRevision, {
       tipo: 'revision', esperada, actual, borrador: vistaBorradorCasa(fila)
     });
   }
   // Los campos ausentes conservan el valor guardado; los enviados reemplazan el suyo. La
   // ubicación sigue siendo un bloque y se valida con los valores que quedarán en la versión.
-  const { valores, campos } = validarCasa({ ...entradaDesdeBorrador(fila), ...input });
+  const { valores, campos } = validarCasa(
+    { ...entradaDesdeBorrador(fila), ...input }, { permitirImportePendiente: true }
+  );
   if (Object.keys(campos).length) throw new ErrorCasa(campos, valores);
   const informado = campo => (Object.hasOwn(valores, campo) ? valores[campo] : null);
   const { rows: [actualizada] } = await ejecutar(consulta, `
@@ -660,15 +666,15 @@ export async function guardarBorradorCasa(consulta, recurso, input, { ahora = ne
     RETURNING revision
   `, [
     fila.versionId, recurso.casaId, recurso.cuentaId,
-    valores.titulo, valores.descripcion, valores.operacion,
-    valores.importeCentavos, valores.unidad, MONEDA, momento,
+    valores.titulo, valores.descripcion, informado('operacion'),
+    informado('importeCentavos'), informado('unidad'), MONEDA, momento,
     informado('departamento'), informado('municipio'), informado('zona'),
     informado('dormitorios'), informado('banos'), informado('parqueos'),
     informado('areaTerrenoM2'), informado('areaConstruccionM2'),
     revision
   ]);
   if (!actualizada) {
-    throw new ErrorConflictoBorrador(MENSAJES_BORRADOR.revision, {
+    throw new ErrorConflictoBorrador(MENSAJES_BORRADOR.conflictoRevision, {
       tipo: 'revision', esperada, actual, borrador: vistaBorradorCasa(fila)
     });
   }

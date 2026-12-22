@@ -550,6 +550,7 @@ test('rechaza accesos cruzados, validaciones inválidas y cambios sobre una vers
       const cuerpo = await respuesta.json();
       assert.equal(cuerpo.error, 'Revisa los datos de la casa.');
       assert.ok(cuerpo.campos[campo], `Debe señalar ${campo}.`);
+      if (campo === 'revision') assert.equal(cuerpo.campos.revision, 'Indica la revisión del borrador.');
       rechazos422++;
     }
     const cuerpoNulo = await entorno.json('/api/casas/' + casaId, 'PATCH', 'null', {
@@ -641,5 +642,50 @@ test('rechaza accesos cruzados, validaciones inválidas y cambios sobre una vers
       + `${rechazos422} validaciones 422 sin avanzar revisión, `
       + `${conflictos409} conflictos 409 (versión distinta, escritura sobre versión pendiente y lectura de versión pendiente); `
       + 'la versión enviada conservó estado pendiente, revisión 1 y título original.');
+  });
+});
+
+test('edita un borrador legado sin operación ni importe y permite completarlos después', {
+  skip: sinBase ? pendiente : false
+}, async () => {
+  await conEntorno(async entorno => {
+    const correo = 'legado.t018@example.test';
+    const cuenta = await crearCuenta(entorno, correo);
+    await insertarResponsable(entorno, cuenta.id);
+    const sesion = await abrirSesion(entorno, correo);
+    const { rows: [{ id: casaId }] } = await entorno.pool.query(
+      'INSERT INTO casas (cuenta_id, titulo) VALUES ($1, $2) RETURNING id',
+      [cuenta.id, 'Borrador legado']
+    );
+    const inicial = await leerBorrador(entorno, sesion, casaId);
+    assert.equal(inicial.status, 200);
+    const { versionId, revision, operacion, importe } = await inicial.json();
+    assert.equal(revision, 1);
+    assert.equal(operacion, null);
+    assert.equal(importe, null);
+
+    const editada = await editarBorrador(entorno, sesion, casaId, {
+      versionId, revision, titulo: 'Borrador legado editado'
+    });
+    assert.equal(editada.status, 200);
+    assert.equal((await editada.json()).revision, 2);
+    const lectura = await leerBorrador(entorno, sesion, casaId);
+    const borrador = await lectura.json();
+    assert.equal(borrador.titulo, 'Borrador legado editado');
+    assert.equal(borrador.operacion, null);
+    assert.equal(borrador.importe, null);
+
+    const incompleta = await editarBorrador(entorno, sesion, casaId, {
+      versionId, revision: 2, operacion: 'venta'
+    });
+    assert.equal(incompleta.status, 422);
+    assert.equal((await incompleta.json()).campos.importe, MENSAJES_CASA.importe);
+    const completa = await editarBorrador(entorno, sesion, casaId, {
+      versionId, revision: 2, operacion: 'venta', importe: '100.50'
+    });
+    assert.equal(completa.status, 200);
+    assert.equal((await completa.json()).revision, 3);
+    const final = await leerBorrador(entorno, sesion, casaId);
+    assert.equal((await final.json()).importe, '100.50');
   });
 });
