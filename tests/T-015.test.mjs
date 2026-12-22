@@ -353,7 +353,15 @@ test('la versión aprobada se publica sin exponer la edición pendiente ni el bo
       responsableId: responsable,
       alias,
       titulo: 'Casa aprobada ficticia',
-      descripcion: 'Descripción pública ficticia de la versión aprobada.'
+      descripcion: 'Descripción pública ficticia de la versión aprobada.',
+      departamento: null,
+      municipio: null,
+      zona: null,
+      dormitorios: null,
+      banos: null,
+      parqueos: null,
+      areaTerrenoM2: null,
+      areaConstruccionM2: null
     });
     assert.equal(publica.versionId === pendienteVersion.id, false);
     assert.equal(publica.versionId === borrador.id, false);
@@ -386,7 +394,15 @@ test('la versión aprobada se publica sin exponer la edición pendiente ni el bo
       versionId: inicial.id,
       alias,
       titulo: 'Casa aprobada ficticia',
-      descripcion: 'Descripción pública ficticia de la versión aprobada.'
+      descripcion: 'Descripción pública ficticia de la versión aprobada.',
+      departamento: null,
+      municipio: null,
+      zona: null,
+      dormitorios: null,
+      banos: null,
+      parqueos: null,
+      areaTerrenoM2: null,
+      areaConstruccionM2: null
     });
     assert.deepEqual(Object.keys(cuerpo).sort(), [...CAMPOS_PUBLICOS_CASA].sort());
     for (const prohibido of ['responsableId', 'cuentaId', 'versionPendienteId', 'estado', 'disponible']) {
@@ -411,7 +427,7 @@ test('la versión aprobada se publica sin exponer la edición pendiente ni el bo
     assert.equal((await request('/api/casas/no-es-un-uuid')).status, 404);
     await rechazar404(obtenerCasaPublica(db, 'no-es-un-uuid'));
     assert.deepEqual(vistaPublicaCasa(publica), cuerpo);
-    t.diagnostic('Versión aprobada y pendiente independientes: la función devuelve casaId, versionId y responsableId internos; GET /api/casas/:id devuelve 5 campos públicos sin responsableId ni textos pendientes o privados; borrador y casa no disponible responden 404.');
+    t.diagnostic('Versión aprobada y pendiente independientes: la función devuelve casaId, versionId y responsableId internos; GET /api/casas/:id devuelve 13 campos públicos sin responsableId ni textos pendientes o privados; borrador y casa no disponible responden 404.');
   });
 });
 
@@ -527,7 +543,7 @@ test('importación del piloto antes de la migración: 006 vincula versión inici
     assert.equal(citasAntes.length, 1);
 
     const aplicada = await completar();
-    assert.deepEqual(aplicada.aplicadas, [6, 7, 8, 9]);
+    assert.deepEqual(aplicada.aplicadas, [6, 7, 8, 9, 10]);
     assert.deepEqual(aplicada.previas, [1, 2, 3, 4, 5]);
 
     const { rows: [anuncio] } = await db.query(
@@ -755,7 +771,7 @@ test('la importación con respaldo vacío registra la ficha importada en ambos �
     assert.equal((await db.query('SELECT count(*)::int AS n FROM consultas')).rows[0].n, 0);
 
     const aplicada = await completar();
-    assert.deepEqual(aplicada.aplicadas, [6, 7, 8, 9]);
+    assert.deepEqual(aplicada.aplicadas, [6, 7, 8, 9, 10]);
     const { rows: [anuncio] } = await db.query(
       'SELECT version_aprobada_id::text, disponible FROM anuncios WHERE casa_id = $1', [casa.id]
     );
@@ -839,7 +855,7 @@ test('el respaldo legado vacío requiere identificar expresamente la casa y su r
     assert.equal((await db.query('SELECT count(*)::int AS n FROM consultas')).rows[0].n, 0);
 
     const aplicada = await completar();
-    assert.deepEqual(aplicada.aplicadas, [6, 7, 8, 9]);
+    assert.deepEqual(aplicada.aplicadas, [6, 7, 8, 9, 10]);
     const server = createApp(readSettings({ DATA_DIR: join(directorio, 'datos') }), { cuentasPool: db });
     t.after(() => server.emit('close'));
     const request = peticion(server);

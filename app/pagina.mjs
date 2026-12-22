@@ -1,4 +1,5 @@
 import { consentText, consentVersion } from './config.mjs';
+import { DEPARTAMENTOS_SV } from './territorio.mjs';
 import { etiquetaOperacion, etiquetaUnidad, OPERACIONES } from '../public/moneda.js';
 
 const entities = {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'};
@@ -186,9 +187,27 @@ function campoPublicar({ id, etiqueta, ayuda, control, valor = '', tipo = 'text'
   return `<label class="field" for="publicar-${id}">${esc(etiqueta)}
 ${control === 'area'
     ? `<textarea id="publicar-${id}" name="${id}" rows="4" aria-describedby="publicar-error-${id}"${atributos}>${esc(valor)}</textarea>`
-    : `<input id="publicar-${id}" name="${id}" type="${tipo}" value="${esc(valor)}" aria-describedby="publicar-error-${id}"${atributos}>`}
+    : control === 'select'
+      ? `<select id="publicar-${id}" name="${id}" aria-describedby="publicar-error-${id}"${atributos}>${valor}</select>`
+      : `<input id="publicar-${id}" name="${id}" type="${tipo}" value="${esc(valor)}" aria-describedby="publicar-error-${id}"${atributos}>`}
 ${ayuda ? `<span class="fine">${esc(ayuda)}</span>` : ''}</label>
 <p class="field-error" id="publicar-error-${id}" role="status"></p>`;
+}
+
+// T-017: el formulario solo pide la ubicación aproximada y las características comparables.
+// La dirección exacta y las coordenadas no existen como campos: el servidor las rechaza si
+// llegan en el cuerpo. Las listas salen de la fuente territorial versionada.
+function opcionesUbicacion() {
+  const departamentos = '<option value="">Selecciona un departamento</option>'
+    + DEPARTAMENTOS_SV.map(departamento =>
+      `<option value="${esc(departamento.nombre)}">${esc(departamento.nombre)}</option>`).join('');
+  const municipios = '<option value="">Selecciona un municipio</option>'
+    + DEPARTAMENTOS_SV.map(departamento =>
+      `<optgroup label="${esc(departamento.nombre)}" data-departamento="${esc(departamento.nombre)}">`
+      + departamento.municipios.map(municipio =>
+        `<option value="${esc(municipio)}" data-departamento="${esc(departamento.nombre)}">${esc(municipio)}</option>`).join('')
+      + '</optgroup>').join('');
+  return { departamentos, municipios };
 }
 
 // T-016: formulario de venta y alquiler. La cuenta llega resuelta desde la sesión y el token
@@ -201,6 +220,7 @@ export function publicarPage({ house, origin, usuario, csrfToken = '' }) {
   const operaciones = OPERACIONES.map(valor =>
     `<label><input type="radio" name="operacion" value="${valor}"${valor === inicial ? ' checked' : ''}> ${esc(etiquetaOperacion(valor))} · ${esc(etiquetaUnidad(valor))}</label>`
   ).join('');
+  const { departamentos, municipios } = opcionesUbicacion();
   return `<!doctype html><html lang="es-SV"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${preview}Publicar una casa · Casa Abierta</title>
@@ -229,6 +249,20 @@ ${campoPublicar({ id: 'titulo', etiqueta: 'Título', ayuda: 'Entre 1 y 120 carac
 ${campoPublicar({ id: 'descripcion', etiqueta: 'Descripción', ayuda: 'Opcional. Hasta 10000 caracteres.', control: 'area', atributos: ' maxlength="10000"' })}
 ${campoPublicar({ id: 'importe', etiqueta: 'Importe en dólares', ayuda: 'Escribe el importe con punto decimal y hasta dos decimales, por ejemplo 1250.50.', tipo: 'text', atributos: ' required inputmode="decimal" autocomplete="off"' })}
 </fieldset>
+<fieldset class="grupo"><legend>Ubicación aproximada</legend>
+<p class="fine">Solo se publica la ubicación aproximada. No escribas la dirección exacta ni coordenadas.</p>
+${campoPublicar({ id: 'departamento', etiqueta: 'Departamento', control: 'select', valor: departamentos, ayuda: 'Elige uno de los 14 departamentos.' })}
+${campoPublicar({ id: 'municipio', etiqueta: 'Municipio', control: 'select', valor: municipios, ayuda: 'Elige un municipio del departamento seleccionado.' })}
+${campoPublicar({ id: 'zona', etiqueta: 'Zona aproximada', ayuda: 'Hasta 120 caracteres: colonia, barrio o sector, sin la dirección exacta.', atributos: ' maxlength="120" autocomplete="off"' })}
+</fieldset>
+<fieldset class="grupo"><legend>Características</legend>
+<p class="fine">Deja vacío lo que aún no sepas. El cero es un dato informado: si no hay parqueos, escribe 0.</p>
+${campoPublicar({ id: 'dormitorios', etiqueta: 'Dormitorios', ayuda: 'Número entero entre 0 y 99.', atributos: ' inputmode="numeric" autocomplete="off"' })}
+${campoPublicar({ id: 'banos', etiqueta: 'Baños', ayuda: 'Número entero entre 0 y 99.', atributos: ' inputmode="numeric" autocomplete="off"' })}
+${campoPublicar({ id: 'parqueos', etiqueta: 'Parqueos', ayuda: 'Número entero entre 0 y 99. Escribe 0 si no tiene.', atributos: ' inputmode="numeric" autocomplete="off"' })}
+${campoPublicar({ id: 'areaTerrenoM2', etiqueta: 'Superficie de terreno en metros cuadrados', ayuda: 'Mayor que cero y con hasta dos decimales, por ejemplo 120.50.', atributos: ' inputmode="decimal" autocomplete="off"' })}
+${campoPublicar({ id: 'areaConstruccionM2', etiqueta: 'Superficie de construcción en metros cuadrados', ayuda: 'Mayor que cero y con hasta dos decimales, por ejemplo 85.75.', atributos: ' inputmode="decimal" autocomplete="off"' })}
+</fieldset>
 <button class="button primary" type="submit" id="publicar-submit">Guardar borrador</button>
 <p id="publicar-msg" role="status" aria-live="polite"></p>
 </form>
@@ -239,6 +273,8 @@ ${campoPublicar({ id: 'importe', etiqueta: 'Importe en dólares', ayuda: 'Escrib
 <p class="fine" id="previa-unidad">${esc(etiquetaUnidad(inicial))}</p>
 <p id="previa-titulo">Título de tu anuncio</p>
 <p id="previa-descripcion"></p>
+<p class="fine" id="previa-ubicacion"></p>
+<p class="fine" id="previa-caracteristicas"></p>
 </section>
 </div>
 </div></main><footer class="wrap"><span class="brand">Casa Abierta</span><span>${esc(origin)} · Publicar una casa</span></footer>

@@ -1,5 +1,6 @@
 import { createPool, databaseUrl } from './db.mjs';
 import { PublicError } from './registro.mjs';
+import { buscarDepartamento, buscarMunicipio } from './territorio.mjs';
 import { MONEDA, OPERACIONES, analizarImporte, unidadDeOperacion } from '../public/moneda.js';
 
 // Lectura pública de una casa. Devuelve la versión aprobada y disponible con los
@@ -8,19 +9,30 @@ import { MONEDA, OPERACIONES, analizarImporte, unidadDeOperacion } from '../publ
 // pendientes o borradores.
 const patronUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+// T-017: la proyección pública incluye la ubicación aproximada (departamento, municipio y
+// zona) y las características comparables. La dirección exacta y las coordenadas no se
+// guardan ni se publican: el servidor las rechaza al recibirlas.
 export const CAMPOS_PUBLICOS_CASA = Object.freeze([
-  'casaId', 'versionId', 'alias', 'titulo', 'descripcion'
+  'casaId', 'versionId', 'alias', 'titulo', 'descripcion',
+  'departamento', 'municipio', 'zona',
+  'dormitorios', 'banos', 'parqueos',
+  'areaTerrenoM2', 'areaConstruccionM2'
 ]);
 
 export function vistaPublicaCasa(casa) {
   if (!casa || typeof casa !== 'object') throw new PublicError(404, 'Casa no encontrada.');
-  return {
-    casaId: casa.casaId,
-    versionId: casa.versionId,
-    alias: casa.alias,
-    titulo: casa.titulo,
-    descripcion: casa.descripcion
-  };
+  const publica = {};
+  for (const campo of CAMPOS_PUBLICOS_CASA) publica[campo] = casa[campo] ?? null;
+  return publica;
+}
+
+// Las superficies se guardan como numeric(12,2) y se leen como texto exacto. La proyección
+// pública las entrega como número: con dos decimales y menos de diez dígitos enteros, el
+// valor se vuelve a escribir igual en JSON.
+function areaPublica(texto) {
+  if (texto === null || texto === undefined) return null;
+  const numero = Number(texto);
+  return Number.isFinite(numero) ? numero : null;
 }
 
 function resolverArgumentos(primero, segundo) {
@@ -55,7 +67,15 @@ export async function obtenerCasaPublica(primero, segundo) {
              ve.responsable_id::text AS "responsableId",
              an.alias,
              ve.titulo,
-             ve.descripcion
+             ve.descripcion,
+             ve.departamento,
+             ve.municipio,
+             ve.zona,
+             ve.dormitorios,
+             ve.banos,
+             ve.parqueos,
+             ve.area_terreno_m2::text AS "areaTerreno",
+             ve.area_construccion_m2::text AS "areaConstruccion"
       FROM anuncios an
       JOIN casas ca ON ca.id = an.casa_id AND ca.cuenta_id = an.cuenta_id
       JOIN cuentas cu ON cu.id = an.cuenta_id
@@ -76,7 +96,15 @@ export async function obtenerCasaPublica(primero, segundo) {
       responsableId: fila.responsableId,
       alias: fila.alias,
       titulo: fila.titulo,
-      descripcion: fila.descripcion
+      descripcion: fila.descripcion,
+      departamento: fila.departamento,
+      municipio: fila.municipio,
+      zona: fila.zona,
+      dormitorios: fila.dormitorios,
+      banos: fila.banos,
+      parqueos: fila.parqueos,
+      areaTerrenoM2: areaPublica(fila.areaTerreno),
+      areaConstruccionM2: areaPublica(fila.areaConstruccion)
     };
   } finally {
     if (propio) await db.close();
@@ -90,19 +118,68 @@ export async function obtenerCasaPublica(primero, segundo) {
 
 export const CAMPOS_CASA = Object.freeze(['titulo', 'descripcion', 'operacion', 'importe']);
 
+// T-017: ubicación aproximada y características. La ubicación es un bloque: o se informan
+// departamento, municipio y zona aproximada, o queda pendiente. Las cantidades admiten cero
+// (un dato informado) y NULL (pendiente); las superficies informadas deben ser positivas.
+export const CAMPOS_UBICACION = Object.freeze(['departamento', 'municipio', 'zona']);
+export const CAMPOS_CANTIDADES = Object.freeze(['dormitorios', 'banos', 'parqueos']);
+export const CAMPOS_AREAS = Object.freeze(['areaTerrenoM2', 'areaConstruccionM2']);
+export const CAMPOS_CASA_AMPLIADOS = Object.freeze([
+  ...CAMPOS_CASA, ...CAMPOS_UBICACION, ...CAMPOS_CANTIDADES, ...CAMPOS_AREAS
+]);
+
+// Texto libre que escribe el anunciante. T-021 debe revisarlo en moderación: la zona
+// aproximada y los textos pueden contener una dirección exacta aunque el formulario no la
+// pida. La lista se exporta para que la moderación la consuma sin duplicar criterios.
+export const CAMPOS_TEXTO_LIBRE = Object.freeze(['titulo', 'descripcion', 'zona']);
+
+// Campos que el formulario no acepta: la dirección exacta y las coordenadas no se guardan.
+export const CAMPOS_UBICACION_PRIVADA = Object.freeze([
+  'direccion', 'direccionExacta', 'direccionPrivada', 'direccionCompleta',
+  'ubicacionExacta', 'puntoExacto', 'puntoDeEncuentro',
+  'coordenadas', 'coordenada', 'latitud', 'longitud', 'lat', 'lng', 'lon',
+  'geo', 'gps', 'geolocalizacion', 'mapa'
+]);
+
 export const MENSAJES_CASA = Object.freeze({
   titulo: 'Escribe un título de entre 1 y 120 caracteres.',
   descripcion: 'La descripción admite hasta 10000 caracteres.',
   operacion: 'Elige una operación entre venta y alquiler.',
   importe: 'Escribe un importe positivo en dólares con punto decimal y hasta dos decimales.',
-  propietario: 'La propiedad se asigna a la cuenta de tu sesión.'
+  propietario: 'La propiedad se asigna a la cuenta de tu sesión.',
+  departamento: 'Elige un departamento de El Salvador.',
+  municipio: 'Elige un municipio que pertenezca al departamento elegido.',
+  zona: 'Escribe la zona aproximada con entre 1 y 120 caracteres, sin la dirección exacta ni coordenadas.',
+  dormitorios: 'Escribe los dormitorios como número entero entre 0 y 99, o déjalo vacío si aún no lo sabes.',
+  banos: 'Escribe los baños como número entero entre 0 y 99, o déjalo vacío si aún no lo sabes.',
+  parqueos: 'Escribe los parqueos como número entero entre 0 y 99, o déjalo vacío si aún no lo sabes.',
+  areaTerrenoM2: 'Escribe la superficie de terreno en metros cuadrados, mayor que cero y con hasta dos decimales.',
+  areaConstruccionM2: 'Escribe la superficie de construcción en metros cuadrados, mayor que cero y con hasta dos decimales.',
+  ubicacionPrivada: 'No envíes la dirección exacta ni coordenadas: solo se publica la ubicación aproximada.'
 });
 
 const LONGITUD_TITULO = Object.freeze({ min: 1, max: 120 });
 const LONGITUD_DESCRIPCION = 10000;
+const LONGITUD_ZONA = 120;
+export const MAX_CANTIDAD = 99;
+export const MAX_DIGITOS_ENTEROS_AREA = 9;
 // Un texto de anuncio no admite caracteres de control ni ángulos: se muestra en HTML.
 // El salto de línea y el tabulador se conservan en la descripción.
 const patronTextoInvalido = /[\u0000-\u0008\u000b\u000c\u000e-\u001f<>]/;
+// Un par de coordenadas decimales dentro de la zona aproximada delataría la ubicación exacta.
+const patronCoordenadas = /-?\d{1,3}\.\d{4,}\s*[,;/ ]\s*-?\d{1,3}\.\d{4,}/;
+const patronEntero = /^\d+$/;
+const patronEnteroNegativo = /^-\d+$/;
+const patronArea = /^(\d*)(?:\.(\d{1,2}))?$/;
+const patronAreaNegativa = /^-(?:\d+(?:\.\d*)?|\.\d+)$/;
+
+// Texto libre de una versión para la moderación de T-021.
+export function textoLibreDeVersion(version) {
+  if (!version || typeof version !== 'object') return null;
+  const texto = {};
+  for (const campo of CAMPOS_TEXTO_LIBRE) texto[campo] = version[campo] ?? null;
+  return texto;
+}
 
 export class ErrorCasa extends PublicError {
   constructor(campos, valores) {
@@ -134,8 +211,101 @@ function fechaValida(valor) {
   return fecha;
 }
 
+// Un campo ausente, nulo o vacío queda pendiente: no es un cero ni un error.
+function esPendiente(valor) {
+  if (valor === undefined || valor === null) return true;
+  return typeof valor === 'string' && valor.trim() === '';
+}
+
+// Compara nombres de campo sin distinguir mayúsculas ni tildes.
+function claveCampo(nombre) {
+  return String(nombre).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
+const CAMPOS_PRIVADOS = new Set(CAMPOS_UBICACION_PRIVADA.map(claveCampo));
+
+// Las cantidades solo admiten texto con dígitos enteros: el formulario las envía como texto
+// y el servidor no interpreta números binarios. El cero es un valor válido; los negativos, los
+// decimales y cualquier otro formato se rechazan.
+function analizarCantidad(valor) {
+  if (esPendiente(valor)) return { pendiente: true };
+  if (typeof valor !== 'string') return { error: 'formato' };
+  const texto = valor.trim();
+  if (patronEnteroNegativo.test(texto)) return { error: 'negativo' };
+  if (!patronEntero.test(texto)) return { error: 'formato' };
+  const cantidad = Number(texto);
+  if (!Number.isSafeInteger(cantidad) || cantidad > MAX_CANTIDAD) return { error: 'rango' };
+  return { valor: cantidad };
+}
+
+// Las superficies se guardan con dos decimales exactos a partir de los dígitos escritos.
+// Una superficie informada debe ser positiva: el cero y los negativos se rechazan.
+function analizarArea(valor) {
+  if (esPendiente(valor)) return { pendiente: true };
+  if (typeof valor !== 'string') return { error: 'formato' };
+  const texto = valor.trim();
+  if (patronAreaNegativa.test(texto)) return { error: 'negativo' };
+  const partes = patronArea.exec(texto);
+  if (!partes) return { error: 'formato' };
+  const [, enteros, decimales = ''] = partes;
+  if (!enteros && !decimales) return { error: 'formato' };
+  const digitosEnteros = enteros.replace(/^0+(?=\d)/, '') || '0';
+  if (digitosEnteros.length > MAX_DIGITOS_ENTEROS_AREA) return { error: 'rango' };
+  if (digitosEnteros === '0' && !/[1-9]/.test(decimales)) return { error: 'no_positiva' };
+  return { valor: `${digitosEnteros}.${decimales.padEnd(2, '0')}` };
+}
+
+// La ubicación aproximada es un bloque: se informan departamento, municipio y zona, o queda
+// pendiente. La relación departamento–municipio se valida contra la fuente territorial
+// versionada y se guarda con los nombres canónicos de esa fuente. Si el departamento falta o
+// no existe, el municipio no se valida todavía: se revisa al corregir el departamento.
+function validarUbicacion(input, campos, valores) {
+  const informados = CAMPOS_UBICACION.filter(campo => !esPendiente(input[campo]));
+  if (!informados.length) return;
+
+  const departamento = buscarDepartamento(input.departamento);
+  const departamentoPendiente = esPendiente(input.departamento);
+
+  if (departamentoPendiente || !departamento) {
+    campos.departamento = MENSAJES_CASA.departamento;
+    valores.departamento = entradaConservada(input.departamento);
+  } else {
+    valores.departamento = departamento.nombre;
+  }
+
+  if (esPendiente(input.municipio)) {
+    campos.municipio = MENSAJES_CASA.municipio;
+    valores.municipio = entradaConservada(input.municipio);
+  } else if (departamento) {
+    const municipio = buscarMunicipio(departamento.nombre, input.municipio);
+    if (!municipio) {
+      campos.municipio = MENSAJES_CASA.municipio;
+      valores.municipio = entradaConservada(input.municipio);
+    } else {
+      valores.municipio = municipio;
+    }
+  }
+
+  if (esPendiente(input.zona)) {
+    campos.zona = MENSAJES_CASA.zona;
+    valores.zona = entradaConservada(input.zona);
+  } else {
+    const zona = compactar(input.zona);
+    if (typeof input.zona !== 'string'
+      || [...zona].length > LONGITUD_ZONA
+      || patronTextoInvalido.test(zona)
+      || patronCoordenadas.test(zona)) {
+      campos.zona = MENSAJES_CASA.zona;
+      valores.zona = entradaConservada(input.zona);
+    } else {
+      valores.zona = zona;
+    }
+  }
+}
+
 // Valida el anuncio completo. Devuelve los valores aceptados y un mensaje por campo con
-// problema; un campo con error conserva en `valores` la entrada tal como llegó.
+// problema; un campo con error conserva en `valores` la entrada tal como llegó. Los campos
+// pendientes no aparecen en `valores`: la ausencia distingue el dato pendiente del cero.
 export function validarCasa(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new PublicError(422, 'Revisa los datos de la casa.');
@@ -144,6 +314,9 @@ export function validarCasa(input) {
   const valores = {};
   if (['propietario', 'cuentaId', 'anunciante', 'responsableId'].some(campo => Object.hasOwn(input, campo))) {
     campos.propietario = MENSAJES_CASA.propietario;
+  }
+  if (Object.keys(input).some(campo => CAMPOS_PRIVADOS.has(claveCampo(campo)))) {
+    campos.ubicacionPrivada = MENSAJES_CASA.ubicacionPrivada;
   }
 
   const tituloEntrada = input.titulo;
@@ -188,6 +361,30 @@ export function validarCasa(input) {
     valores.unidad = unidadDeOperacion(operacion);
   }
 
+  validarUbicacion(input, campos, valores);
+
+  for (const campo of CAMPOS_CANTIDADES) {
+    const resultado = analizarCantidad(input[campo]);
+    if (resultado.pendiente) continue;
+    if (resultado.error) {
+      campos[campo] = MENSAJES_CASA[campo];
+      valores[campo] = entradaConservada(input[campo]);
+    } else {
+      valores[campo] = resultado.valor;
+    }
+  }
+
+  for (const campo of CAMPOS_AREAS) {
+    const resultado = analizarArea(input[campo]);
+    if (resultado.pendiente) continue;
+    if (resultado.error) {
+      campos[campo] = MENSAJES_CASA[campo];
+      valores[campo] = entradaConservada(input[campo]);
+    } else {
+      valores[campo] = resultado.valor;
+    }
+  }
+
   return { valores, campos };
 }
 
@@ -206,6 +403,9 @@ export async function crearCasa(consulta, cuentaId, input, { ahora = new Date() 
   const { valores, campos } = validarCasa(input);
   if (Object.keys(campos).length) throw new ErrorCasa(campos, valores);
   const momento = fechaValida(ahora);
+  // Un campo pendiente no aparece en `valores`: la ausencia se guarda como NULL y el cero
+  // informado se guarda como cero.
+  const informado = campo => (Object.hasOwn(valores, campo) ? valores[campo] : null);
   // El disparador casa_anuncio_inicial crea el anuncio y la versión número 1 en borrador.
   const { rows: [casa] } = await ejecutar(consulta, `
     INSERT INTO casas (cuenta_id, titulo)
@@ -221,7 +421,15 @@ export async function crearCasa(consulta, cuentaId, input, { ahora = new Date() 
         unidad = $5,
         moneda = $6,
         revision = 1,
-        actualizado_en = $7
+        actualizado_en = $7,
+        departamento = $8,
+        municipio = $9,
+        zona = $10,
+        dormitorios = $11,
+        banos = $12,
+        parqueos = $13,
+        area_terreno_m2 = $14::numeric,
+        area_construccion_m2 = $15::numeric
     WHERE casa_id = $1::uuid AND numero = 1
     RETURNING id::text AS "versionId", revision
   `, [
@@ -231,7 +439,15 @@ export async function crearCasa(consulta, cuentaId, input, { ahora = new Date() 
     valores.importeCentavos,
     valores.unidad,
     MONEDA,
-    momento
+    momento,
+    informado('departamento'),
+    informado('municipio'),
+    informado('zona'),
+    informado('dormitorios'),
+    informado('banos'),
+    informado('parqueos'),
+    informado('areaTerrenoM2'),
+    informado('areaConstruccionM2')
   ]);
   if (!version) throw new Error('La casa creada no tiene su versión inicial.');
   return { casaId: casa.casaId, versionId: version.versionId, revision: version.revision };
