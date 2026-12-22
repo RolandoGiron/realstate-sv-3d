@@ -5,16 +5,16 @@ import { randomUUID } from 'node:crypto';
 
 import { peticion, conEntorno, crearCuenta, abrirSesion, insertarResponsable, publicar } from './borradores.mjs';
 import { createApp } from '../../server.mjs';
-const imagen = readFileSync('media/muestra/portada.jpg').toString('base64');
-const almacenamiento = {
-  async crearLecturaTemporal({ tipo, clave }) {
-    assert.equal(tipo, 'derivados');
-    assert.ok(clave.startsWith('ensayo/'));
-    return { url: 'data:image/jpeg;base64,' + imagen };
-  },
-};
 export function conPortal(trabajo) {
   return conEntorno(async (e) => {
+    const imagenes = new Map();
+    const almacenamiento = {
+      async crearLecturaTemporal({ tipo, clave }) {
+        assert.equal(tipo, 'derivados');
+        assert.ok(clave.startsWith('ensayo/'));
+        return { url: 'data:image/jpeg;base64,' + imagenes.get(clave) };
+      },
+    };
     const casas = [];
     const { pool } = e;
     const admin = await crearCuenta(e, 'admin-h4@example.test');
@@ -56,6 +56,10 @@ export function conPortal(trabajo) {
             { clave: 'ensayo/' + id + '/' + tipo + '.jpg' },
           ]),
         );
+        const archivo = alquiler ? 'compartir.jpg' : 'portada.jpg';
+        for (const { clave } of Object.values(variantes)) {
+          imagenes.set(clave, readFileSync('media/muestra/' + archivo).toString('base64'));
+        }
         await pool.query(
           "INSERT INTO medios(id,casa_id,cuenta_id,version_id,tipo,nombre,bytes,clave,carga_id,estado,creado_en,actualizado_en) VALUES ($1,$2,$3,$4,'foto','ensayo.jpg',1000,$5,'ensayo','cargado',now(),now())",
           [id, v.casaId, c.id, v.versionId, 'privado/' + id],

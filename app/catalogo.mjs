@@ -67,3 +67,33 @@ export function paginaCatalogo(resultado, error = '') {
       ${siguiente ? `<a href="${enlace(pagina + 1)}">Siguiente →</a>` : ''}
     </nav>`);
 }
+
+export function paginaFicha(casa) {
+  const titulo = casa.titulo || 'Casa disponible';
+  const ubicacion = [casa.zona, casa.municipio, casa.departamento].filter(Boolean).join(', ');
+  const caracteristicas = [
+    ['Habitaciones', casa.dormitorios], ['Baños', casa.banos], ['Parqueos', casa.parqueos],
+    ['Terreno', casa.areaTerrenoM2, ' m²'], ['Construcción', casa.areaConstruccionM2, ' m²']
+  ].filter(([, valor]) => valor != null);
+  const fecha = casa.fecha.toLocaleDateString('es-SV', { dateStyle: 'long', timeZone: 'America/El_Salvador' });
+  return portal(titulo, `<article class="ficha" data-casa="${casa.casaId}" data-version="${casa.versionId}">
+    <a href="/">← Ver catálogo</a>
+    <h1>${esc(titulo)}</h1>
+    <div class="detalle">
+      <section aria-label="Fotografías">
+        <img class="portada" src="${esc(casa.portada)}" alt="Portada de ${esc(titulo)}">
+        <div class="miniaturas">${casa.fotos.slice(1).map((url, i) =>
+          `<a href="${esc(url)}"><img src="${esc(url)}" alt="Ver foto ${i + 2}" loading="lazy"></a>`).join('')}</div>
+      </section>
+      <section aria-label="Información de la casa">
+        <p class="kicker">${etiquetaOperacion(casa.operacion)}</p>
+        <p class="precio">${formatearImporte(casa.importeCentavos, 'venta')} USD${casa.operacion === 'alquiler' ? ' al mes' : ''}</p>
+        <p>${esc(ubicacion)}</p>
+        <dl>${caracteristicas.map(([nombre,valor,unidad = '']) =>
+          `<div><dt>${nombre}</dt><dd>${esc(valor)}${unidad}</dd></div>`).join('')}</dl>
+        <p class="descripcion">${esc(casa.descripcion)}</p>
+        <p class="fine">Actualizada el <time datetime="${casa.fecha.toISOString()}">${esc(fecha)}</time></p>
+      </section>
+    </div>
+  </article>`);
+}

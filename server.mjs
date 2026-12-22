@@ -1,4 +1,4 @@
-import { paginaCatalogo } from './app/catalogo.mjs';
+import { paginaCatalogo, paginaFicha } from './app/catalogo.mjs';
 import { limitesMedios, metricasMedios } from './app/consumo-medios.mjs';
 import { Readable } from 'node:stream';
 import { descargar, leerGaleria, leerMiniatura, leerMiniaturaRevision, ordenarGaleria, procesarFoto } from './app/fotos.mjs';
@@ -28,7 +28,7 @@ import {
 } from './app/sesiones.mjs';
 import { openRecords, PublicError, saveEntry, slotsFor, validateEntry } from './app/registro.mjs';
 import {
-  listarCatalogo, clavePortadaPublica, obtenerCasaPublica, vistaPublicaCasa, crearCasa,
+  obtenerFicha, claveFotoPublica, listarCatalogo, clavePortadaPublica, obtenerCasaPublica, vistaPublicaCasa, crearCasa,
   obtenerBorradorCasa, guardarBorradorCasa, listarMisPropiedades,
   crearBorradorSucesor, cambiarDisponibilidad, registrarContactoCasa
 } from './app/propiedades.mjs';
@@ -319,9 +319,19 @@ export function createApp(settings = readSettings(), {
           res.writeHead(error?.status ?? 200, { ...privateHeaders, 'Content-Type': 'text/html; charset=utf-8' });
           return res.end(req.method === 'HEAD' ? undefined : paginaCatalogo(resultado, error?.message));
         }
+        const ficha = /^\/casas\/([a-z0-9-]{3,80})$/.exec(path);
+        if (ficha) {
+          const casa = await obtenerFicha(obtenerPool(), ficha[1]);
+          const documento = paginaFicha(casa);
+          res.writeHead(200, { ...privateHeaders, 'Content-Type': 'text/html; charset=utf-8' });
+          return res.end(req.method === 'HEAD' ? undefined : documento);
+        }
+        const imagen = /^\/api\/casas\/([^/]+)\/fotos\/([^/]+)\/([^/]+)$/.exec(path);
         const portada = /^\/api\/casas\/([^/]+)\/portada\/([^/]+)$/.exec(path);
-        if (portada) {
-          const clave = await clavePortadaPublica(obtenerPool(), portada[1], portada[2]);
+        if (portada || imagen) {
+          const clave = imagen
+            ? await claveFotoPublica(obtenerPool(), imagen[1], imagen[2], imagen[3])
+            : await clavePortadaPublica(obtenerPool(), portada[1], portada[2]);
           if (!almacen) throw new PublicError(503, 'Las fotos no están habilitadas.');
           const foto = await descargar(almacen, 'derivados', clave, 6 * 1024 * 1024);
           res.writeHead(200, { ...privateHeaders, 'Content-Type': 'image/jpeg', 'Content-Length': foto.length });

@@ -796,11 +796,21 @@ export async function registrarContactoCasa(q, casaId, input, ahora) {
 
 // La galería puede reutilizar fotos de otra versión de la misma casa.
 // Para video se exige el trabajo listo y enviado en la versión publicada.
+const fotosVisibles = `
+    SELECT g.medio_id, f.variantes
+    FROM galeria_fotos g JOIN fotos_procesadas f ON f.medio_id = g.medio_id
+    JOIN medios m ON m.id = g.medio_id AND m.version_id = f.version_id
+    WHERE g.version_id = c."versionId"
+      AND m.casa_id = c."casaId" AND m.cuenta_id = c.cuenta_id
+      AND m.estado = 'cargado' AND m.tipo = 'foto' AND m.limpiado_en IS NULL
+      AND f.variantes#>>'{miniatura,clave}' IS NOT NULL
+    ORDER BY g.portada DESC, g.posicion`;
+
 const mediosCatalogo = `
   FROM (
     SELECT ca.id AS "casaId", ve.id AS "versionId", an.alias,
       ve.titulo, ve.departamento, ve.municipio, ve.zona, ve.operacion,
-      ve.importe_centavos AS "importeCentavos", ve.aprobada_en,
+      ve.importe_centavos AS "importeCentavos", ve.aprobada_en, ve.actualizado_en,
       ve.dormitorios, ve.banos, an.cuenta_id,
       EXISTS (SELECT 1 FROM decisiones_revision d
               WHERE d.version_id = ve.id AND d.decision = 'aprobar') AS "textoRevisado"
@@ -812,14 +822,7 @@ const mediosCatalogo = `
                       AND s.condiciones->>'medioMuestra' IS NOT NULL)
   ) c
   LEFT JOIN LATERAL (
-    SELECT f.variantes
-    FROM galeria_fotos g JOIN fotos_procesadas f ON f.medio_id = g.medio_id
-    JOIN medios m ON m.id = g.medio_id AND m.version_id = f.version_id
-    WHERE g.version_id = c."versionId"
-      AND m.casa_id = c."casaId" AND m.cuenta_id = c.cuenta_id
-      AND m.estado = 'cargado' AND m.tipo = 'foto' AND m.limpiado_en IS NULL
-      AND f.variantes#>>'{miniatura,clave}' IS NOT NULL
-    ORDER BY g.portada DESC, g.posicion LIMIT 1
+    ${fotosVisibles} LIMIT 1
   ) foto ON true
   LEFT JOIN LATERAL (
     SELECT t.resultado->'salidas' AS salidas
@@ -919,4 +922,34 @@ export async function clavePortadaPublica(db, casaId, versionId) {
     WHERE c."casaId" = $1 AND c."versionId" = $2`, [casaId, versionId]);
   if (!rows[0]?.clave) throw new PublicError(404, 'Portada no encontrada.');
   return rows[0].clave;
+}
+
+
+export async function obtenerFicha(db, alias) {
+  const { rows: [anuncio] } = await db.query('SELECT casa_id FROM anuncios WHERE alias=$1', [alias]);
+  if (!anuncio) throw new PublicError(404, 'Casa no encontrada.');
+  const casa = vistaPublicaCasa(await obtenerCasaPublica(db, anuncio.casa_id));
+  const { rows: [detalle] } = await db.query(`
+    SELECT c.operacion, c."importeCentavos", COALESCE(c.aprobada_en, c.actualizado_en) AS fecha,
+      ARRAY(SELECT medio_id FROM (${fotosVisibles}) galeria) AS fotos,
+      video.salidas IS NOT NULL AS video
+    ${mediosCatalogo}
+    WHERE c."casaId"=$1 AND c."versionId"=$2 AND ${clavePortada} IS NOT NULL`,
+    [casa.casaId, casa.versionId]);
+  if (!detalle) throw new PublicError(404, 'Casa no encontrada.');
+  const fotos = detalle.fotos.map(id => `/api/casas/${casa.casaId}/fotos/${casa.versionId}/${id}`);
+  const portada = fotos[0] ?? `/api/casas/${casa.casaId}/portada/${casa.versionId}`;
+  return { ...casa, operacion: detalle.operacion, importeCentavos: Number(detalle.importeCentavos),
+    fecha: detalle.fecha, fotos, portada, video: detalle.video };
+}
+
+export async function claveFotoPublica(db, casaId, versionId, medioId) {
+  if (![casaId,versionId,medioId].every(id => patronUuid.test(id))) throw new PublicError(404, 'Foto no encontrada.');
+  const { rows: [foto] } = await db.query(`
+    SELECT galeria.variantes#>>'{portada,clave}' AS clave
+    ${mediosCatalogo}
+    JOIN LATERAL (${fotosVisibles}) galeria ON galeria.medio_id=$3
+    WHERE c."casaId"=$1 AND c."versionId"=$2`, [casaId,versionId,medioId]);
+  if (!foto?.clave) throw new PublicError(404, 'Foto no encontrada.');
+  return foto.clave;
 }

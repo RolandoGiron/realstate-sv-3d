@@ -54,3 +54,13 @@ header{background:var(--cream)}.top{display:flex;align-items:center;justify-cont
   .filtros label.field { font-size: .8rem }
   .filtros div { gap: 10px }
 }
+.ficha h1 { margin-top: 22px }
+.detalle { display: grid; gap: clamp(20px,4vw,52px); grid-template-columns: minmax(0,1.45fr) minmax(0,1fr) }
+.detalle img { display: block; width: 100%; border-radius: 14px }
+.miniaturas { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; margin-top: 12px }
+.miniaturas img { aspect-ratio: 4/3; object-fit: cover }
+.detalle dl { margin-block: 22px }
+.detalle dl div { display: flex; justify-content: space-between; border-block-end: 1px solid var(--line); padding-block: 8px }
+.detalle dd { font-weight: 650; margin: 0 }
+.descripcion { white-space: pre-line }
+@media (max-width: 720px) { .detalle { grid-template-columns: minmax(0,1fr) } }
