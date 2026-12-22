@@ -11,6 +11,9 @@ services:
     restart: unless-stopped
     init: true
     environment:
+      MEDIOS_MAX_MIB_TOTAL: "${MEDIOS_MAX_MIB_TOTAL:-6000}"
+      MEDIOS_MAX_MIB_CUENTA: "${MEDIOS_MAX_MIB_CUENTA:-1200}"
+      MEDIOS_CARGAS_SIMULTANEAS: "${MEDIOS_CARGAS_SIMULTANEAS:-3}"
       SITE_ORIGIN: "https://${SITE_DOMAIN:?Define SITE_DOMAIN en .env}"
       CASA_CONFIG: "${CASA_CONFIG:-config/muestra.json}"
       MAIL_FROM: "${MAIL_FROM:-}"

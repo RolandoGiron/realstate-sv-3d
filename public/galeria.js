@@ -95,8 +95,13 @@ if (galeria) {
       await api(recurso, 'DELETE').catch(() => {});
       throw error;
     }
-    const resultado = await api(ruta, 'POST', { versionId, medioId: carga.medioId });
-    fotos = resultado.fotos;
+    try {
+      const resultado = await api(ruta, 'POST', { versionId, medioId: carga.medioId });
+      fotos = resultado.fotos;
+    } catch (error) {
+      await api(recurso, 'DELETE').catch(() => {});
+      throw error;
+    }
   }
 
   selector.addEventListener('change', () => {

@@ -1,3 +1,4 @@
+import { limitesMedios, presupuestoDerivados, reservarMedio } from './consumo-medios.mjs';
 import { PublicError } from './registro.mjs';
 import { autorizarCasa, autorizarAdministrador } from './permisos.mjs';
 import { encolarVideo } from './trabajos-medios.mjs';
@@ -55,11 +56,13 @@ export async function iniciarMedio(q, almacen, usuario, input, ahora) {
     "SELECT count(*)::int AS total FROM medios WHERE version_id = $1 AND estado <> 'cancelado'", [input.versionId]
   );
   if (total >= 12) throw new PublicError(422, 'Este borrador admite hasta doce archivos.');
+  const reserva = bytes + presupuestoDerivados(tipo);
+  await reservarMedio(q, recurso.cuentaId, reserva);
   const carga = await almacen.iniciarCargaPorPartes({ extension });
   try {
     const { rows: [medio] } = await q(
-      'INSERT INTO medios (casa_id,cuenta_id,version_id,tipo,nombre,bytes,clave,carga_id,creado_en,actualizado_en,huella_archivo) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10) RETURNING *',
-      [recurso.casaId, recurso.cuentaId, input.versionId, tipo, nombre, bytes, carga.clave, carga.uploadId, ahora, huella]
+      'INSERT INTO medios (casa_id,cuenta_id,version_id,tipo,nombre,bytes,clave,carga_id,creado_en,actualizado_en,huella_archivo,reserva_bytes) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,$11) RETURNING *',
+      [recurso.casaId, recurso.cuentaId, input.versionId, tipo, nombre, bytes, carga.clave, carga.uploadId, ahora, huella, reserva]
     );
     return { ...estado(medio), partes: await permisos(almacen, medio, []) };
   } catch (error) {
@@ -141,8 +144,12 @@ export async function operarMedio(q, almacen, usuario, id, accion, input, ahora)
       throw new PublicError(422, 'Solo puedes corregir la selección de un video cargado.');
     }
     if (input.tipo === medio.tipo) return estado(medio);
-    await q('UPDATE medios SET tipo = $2, diagnostico_video = NULL, actualizado_en = $3 WHERE id = $1',
-      [id, input.tipo, ahora]);
+    const { rows: [anterior] } = await q('SELECT resultado FROM trabajos_medios WHERE medio_id = $1 FOR UPDATE', [id]);
+    const presupuesto = presupuestoDerivados(input.tipo);
+    await reservarMedio(q, recurso.cuentaId, Math.max(0, presupuesto - Number(medio.reserva_bytes)), limitesMedios(), { concurrente: false });
+    for (const { clave } of Object.values(anterior?.resultado?.salidas ?? {})) await almacen.eliminar({ tipo: 'derivados', clave });
+    await q('UPDATE medios SET tipo = $2, diagnostico_video = NULL, actualizado_en = $3, reserva_bytes = $4, bytes_derivados = 0 WHERE id = $1',
+      [id, input.tipo, ahora, presupuesto]);
     await q("UPDATE trabajos_medios SET estado = 'pendiente', intentos = 0, propietario = NULL, turno = NULL, vence_en = NULL, disponible_en = $2, resultado = NULL, error = NULL WHERE medio_id = $1",
       [id, ahora]);
     return estado({ ...medio, tipo: input.tipo, diagnostico_video: null });
@@ -150,7 +157,10 @@ export async function operarMedio(q, almacen, usuario, id, accion, input, ahora)
   if (accion === 'cancelar') {
     if (medio.estado === 'cancelado') return estado(medio);
     if (medio.estado === 'cargado') {
-      if (medio.tipo === 'foto') throw new PublicError(409, 'Retira la foto desde la galería.');
+      if (medio.tipo === 'foto') {
+        const { rows } = await q('SELECT 1 FROM galeria_fotos WHERE medio_id=$1 LIMIT 1', [id]);
+        if (rows.length) throw new PublicError(409, 'Retira la foto desde la galería.');
+      }
       await q("UPDATE trabajos_medios SET estado = 'fallido', error = 'CANCELADO', propietario = NULL, turno = NULL, vence_en = NULL WHERE medio_id = $1",
         [id]);
       await q("UPDATE medios SET estado = 'cancelado', actualizado_en = $2 WHERE id = $1", [id, ahora]);
@@ -159,7 +169,7 @@ export async function operarMedio(q, almacen, usuario, id, accion, input, ahora)
     await almacen.abortarCargaPorPartes(args);
     // Si la finalización llegó al proveedor antes de que se confirmara la base, elimina la copia.
     await almacen.eliminar(args);
-    await q("UPDATE medios SET estado = 'cancelado', actualizado_en = $2 WHERE id = $1", [id, ahora]);
+    await q("UPDATE medios SET estado = 'cancelado', actualizado_en = $2, reserva_bytes = 0, limpiado_en = $2 WHERE id = $1", [id, ahora]);
     return estado({ ...medio, estado: 'cancelado' });
   }
   if (medio.estado === 'cancelado') throw new PublicError(409, 'La carga fue cancelada.');
@@ -181,7 +191,7 @@ export async function operarMedio(q, almacen, usuario, id, accion, input, ahora)
       terminado = await almacen.consultarTamano(args);
     }
     if (terminado.bytes !== Number(medio.bytes)) throw new PublicError(409, 'El tamaño final no coincide con el anunciado.');
-    await q("UPDATE medios SET estado = 'cargado', actualizado_en = $2 WHERE id = $1", [id, ahora]);
+    await q("UPDATE medios SET estado = 'cargado', actualizado_en = $2, bytes_guardados = bytes, reserva_bytes = $3 WHERE id = $1", [id, ahora, presupuestoDerivados(medio.tipo)]);
     await encolarVideo(q, medio, ahora);
     return estado({ ...medio, estado: 'cargado' });
   }
@@ -193,5 +203,6 @@ export async function operarMedio(q, almacen, usuario, id, accion, input, ahora)
       !lista.every(n => Number.isInteger(n) && n >= 1 && n <= esperadas.length)) {
     throw new PublicError(422, 'Indica las partes que deseas renovar.');
   }
+  await q('UPDATE medios SET actualizado_en=$2 WHERE id=$1', [id, ahora]);
   return { ...estado(medio, partes), partes: await permisos(almacen, medio, partes, new Set(lista)) };
 }

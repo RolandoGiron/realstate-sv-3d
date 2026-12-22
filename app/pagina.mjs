@@ -85,7 +85,7 @@ export function panelPage({house, origin, usuario}) {
 </body></html>`;
 }
 
-export function adminPage({house, origin, usuario, cola, csrfToken}) {
+export function adminPage({house, origin, usuario, cola, metricas, csrfToken}) {
   const preview = house.demostracion ? 'Demostración · ' : '';
   return `<!doctype html><html lang="es-SV"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -104,6 +104,9 @@ export function adminPage({house, origin, usuario, cola, csrfToken}) {
 ${cola.pendientes.length ? `<ul>${cola.pendientes.map(item =>
     `<li><a href="/admin/revisiones/${encodeURIComponent(item.id)}">${esc(item.titulo)}</a></li>`).join('')}</ul>` :
     '<p>No hay revisiones pendientes.</p>'}
+<section><h3>Consumo de medios</h3>
+<p>Reservados: ${esc(metricas.reservados)} bytes · Originales: ${esc(metricas.originales)} bytes · Derivados: ${esc(metricas.derivados)} bytes.</p>
+<ul>${metricas.trabajos.map(f => `<li>${esc(f.estado)}: ${esc(f.total)} · antigüedad máxima ${esc(f.antiguedad)} s</li>`).join('')}</ul></section>
 <h3>Reportes</h3>
 ${cola.reportes.length ? cola.reportes.map(reporte => `<form data-moderar method="post"
   action="/api/admin/reportes/${encodeURIComponent(reporte.id)}/atender" data-csrf="${esc(csrfToken)}">
@@ -256,7 +259,7 @@ function opcionesUbicacion() {
 // CSRF se deriva de la cookie; el anuncio se guarda como borrador privado en POST /api/casas.
 // El importe y la vista previa comparten el formato monetario de public/moneda.js, que el
 // navegador importa para actualizar la vista previa mientras se escribe.
-export function publicarPage({ house, origin, usuario, csrfToken = '', borrador = null }) {
+export function publicarPage({ house, origin, usuario, csrfToken = '', borrador = null, limitesCarga = null }) {
   const preview = house.demostracion ? 'Demostración · ' : '';
   const inicial = borrador ? borrador.operacion : OPERACIONES[0];
   const api = borrador ? `/api/casas/${encodeURIComponent(borrador.casaId)}` : '/api/casas';
@@ -315,7 +318,7 @@ ${borrador ? `<section id="galeria-fotos" data-casa="${esc(borrador.casaId)}"
 <h3>Fotos de la casa</h3><p>JPG, PNG o WebP. Hasta 12 MB por foto.</p>
 <label>Elegir fotos <input id="galeria-archivos" type="file" accept="image/jpeg,image/png,image/webp" multiple></label>
 <ol id="galeria-lista"></ol><p id="galeria-mensaje" role="status" aria-live="polite"></p></section><section id="carga-video" data-casa="${esc(borrador.casaId)}" data-version="${esc(borrador.versionId)}" data-csrf="${esc(csrfToken)}">
-<h3>Video del anuncio</h3><p>MP4, MOV o WebM, hasta 200 MB y cinco minutos.</p>
+<h3>Video del anuncio</h3><p>MP4, MOV o WebM, hasta ${limitesCarga.videoBytes / 1048576} MiB y ${limitesCarga.videoSegundos / 60} minutos. Se permiten ${limitesCarga.simultaneas} cargas simultáneas por cuenta.</p>
 <label>Proyección <select id="video-tipo"><option value="video">Video convencional</option><option value="video360">Video 360°</option></select></label>
 <label>Seleccionar video <input id="video-archivo" type="file" accept=".mp4,.mov,.webm" disabled></label>
 <p id="video-estado" role="status" aria-live="polite"></p>

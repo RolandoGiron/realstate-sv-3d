@@ -43,8 +43,9 @@ export async function cerrarVideo(pool, trabajo, medio, resultado, ahora) {
       [trabajo.id, trabajo.turno, ahora, resultado.estado, JSON.stringify(resultado), resultado.codigo ?? null]
     );
     if (rowCount !== 1) return false;
-    await q('UPDATE medios SET diagnostico_video = $2::jsonb, actualizado_en = $3 WHERE id = $1',
-      [medio.id, JSON.stringify(resultado.diagnostico), ahora]);
+    const bytesDerivados = Object.values(resultado.salidas ?? {}).reduce((total, salida) => total + (salida.bytes ?? 0), 0);
+    await q('UPDATE medios SET diagnostico_video = $2::jsonb, actualizado_en = $3, reserva_bytes = 0, bytes_derivados = $4 WHERE id = $1',
+      [medio.id, JSON.stringify(resultado.diagnostico), ahora, bytesDerivados]);
     return true;
   });
 }

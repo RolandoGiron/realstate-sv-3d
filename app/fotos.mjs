@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import sharp from 'sharp';
+import { presupuestoDerivados } from './consumo-medios.mjs';
 import { PublicError } from './registro.mjs';
 import { autorizarCasa } from './permisos.mjs';
 
@@ -105,12 +106,18 @@ export async function procesarFoto(q, almacen, usuario, casaId, input) {
         [huella, recurso.versionId]
       );
       if (duplicada.rows.length) throw new PublicError(422, 'Esta foto ya está en el anuncio.');
-      for (const [tipo, salida] of Object.entries(await optimizarFoto(bytes))) {
+      const optimizadas = Object.entries(await optimizarFoto(bytes));
+      if (optimizadas.reduce((n, [, salida]) => n + salida.data.length, 0) > presupuestoDerivados('foto')) {
+        throw new PublicError(422, 'Las imágenes optimizadas superan el tamaño admitido.');
+      }
+      for (const [tipo, salida] of optimizadas) {
         const clave = await guardarDerivado(almacen, salida.data);
-        variantes[tipo] = { clave, ancho: salida.info.width, alto: salida.info.height };
+        variantes[tipo] = { clave, bytes: salida.data.length, ancho: salida.info.width, alto: salida.info.height };
       }
       await q('INSERT INTO fotos_procesadas VALUES ($1,$2,$3,$4::jsonb)',
         [medio.id, recurso.versionId, huella, JSON.stringify(variantes)]);
+      const bytesDerivados = Object.values(variantes).reduce((n, variante) => n + variante.bytes, 0);
+      await q('UPDATE medios SET reserva_bytes=0, bytes_derivados=$2 WHERE id=$1', [medio.id, bytesDerivados]);
     }
     await q('INSERT INTO galeria_fotos VALUES ($1,$2,$3,$4)',
       [recurso.versionId, medio.id, galeria.length, galeria.length === 0]);
@@ -134,6 +141,13 @@ export async function ordenarGaleria(q, usuario, casaId, input) {
   await q('DELETE FROM galeria_fotos WHERE version_id = $1', [recurso.versionId]);
   for (const [i, id] of ids.entries()) {
     await q('INSERT INTO galeria_fotos VALUES ($1,$2,$3,$4)', [recurso.versionId, id, i, id === portada]);
+  }
+  const retiradas = actual.filter(foto => !ids.includes(foto.id)).map(foto => foto.id);
+  if (retiradas.length) {
+    await q(
+      "UPDATE medios m SET estado='cancelado', actualizado_en=now() WHERE m.id=ANY($1::uuid[]) AND m.version_id=$2 AND NOT EXISTS(SELECT 1 FROM galeria_fotos g WHERE g.medio_id=m.id)",
+      [retiradas, recurso.versionId]
+    );
   }
   return leerGaleria(q, recurso.versionId, casaId);
 }

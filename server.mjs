@@ -1,3 +1,4 @@
+import { limitesMedios, metricasMedios } from './app/consumo-medios.mjs';
 import { Readable } from 'node:stream';
 import { leerGaleria, leerMiniatura, leerMiniaturaRevision, ordenarGaleria, procesarFoto } from './app/fotos.mjs';
 import { iniciarMedio, operarMedio, listarVideos, consultarVistaVideo } from './app/medios.mjs';
@@ -98,6 +99,7 @@ export function createApp(settings = readSettings(), {
   const db = openRecords(settings);
   const {house,media} = settings;
   const almacen = almacenamiento;
+  const limitesCarga = limitesMedios();
   const csp = politicaCsp(settings.r2);
   const html = page(settings);
   const htmlRegistro = registroPage(settings);
@@ -208,7 +210,7 @@ export function createApp(settings = readSettings(), {
         const csrfToken = tokenCsrfDeSolicitud(req);
         const documento = detalle
           ? revisionPage({ revision: await leerRevision(obtenerPool(), detalle[1]), csrfToken })
-          : adminPage({ ...settings, usuario: admin, cola: await colaModeracion(obtenerPool()), csrfToken });
+          : adminPage({ ...settings, usuario: admin, cola: await colaModeracion(obtenerPool()), metricas: await metricasMedios(obtenerPool()), csrfToken });
         res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
         return res.end(req.method === 'HEAD' ? undefined : documento);
       }
@@ -346,7 +348,7 @@ export function createApp(settings = readSettings(), {
             const recurso = await autorizarCasa(usuario, rutaEdicion[1], 'editar', { consulta: q });
             return obtenerBorradorCasa(q, recurso);
           }) : null;
-          const documento = publicarPage({...settings, usuario, borrador, csrfToken: tokenCsrfDeSolicitud(req)});
+          const documento = publicarPage({...settings, usuario, borrador, limitesCarga, csrfToken: tokenCsrfDeSolicitud(req)});
           res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
           return res.end(req.method === 'HEAD' ? undefined : documento);
         }

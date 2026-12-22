@@ -2,7 +2,7 @@
 services:
   trabajador-medios:
     image: "${MEDIA_IMAGE:?Define MEDIA_IMAGE con la imagen local de trabajador}"
-    pull_policy: neve
+    pull_policy: never
     restart: unless-stopped
     init: true
     cpus: 1.0
