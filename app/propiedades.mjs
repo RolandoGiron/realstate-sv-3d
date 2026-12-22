@@ -1,5 +1,7 @@
 import { createPool, databaseUrl } from './db.mjs';
-import { PublicError } from './registro.mjs';
+import { createHash } from 'node:crypto';
+import { consentText, consentVersion } from './config.mjs';
+import { PublicError, validateEntry } from './registro.mjs';
 import { buscarDepartamento, buscarMunicipio } from './territorio.mjs';
 import { MONEDA, OPERACIONES, analizarImporte, importeDeCentavos, unidadDeOperacion } from '../public/moneda.js';
 
@@ -18,7 +20,7 @@ export async function listarMisPropiedades(db, cuentaId, paginaEntrada = '1') {
   }
   const { rows } = await db.query(`
     SELECT c.id::text AS id, v.titulo, v.operacion, v.importe_centavos::text AS importe,
-           v.estado, v.revision,
+           v.estado, v.revision, a.situacion, a.version_aprobada_id IS NOT NULL AS aprobada,
            (a.disponible AND visible.estado = 'aprobada' AND visible.responsable_id IS NOT NULL) IS TRUE AS publica
     FROM casas c
     JOIN anuncios a ON a.casa_id = c.id AND a.cuenta_id = c.cuenta_id
@@ -120,6 +122,7 @@ export async function obtenerCasaPublica(primero, segundo) {
       WHERE an.casa_id = $1::uuid
         AND cu.estado = 'activa'
         AND an.disponible = true
+        AND an.situacion = 'activa'
         AND ve.estado = 'aprobada'
         AND ve.responsable_id IS NOT NULL
     `, [casaId]);
@@ -709,4 +712,77 @@ export async function guardarBorradorCasa(consulta, recurso, input, { ahora = ne
     });
   }
   return { casaId: recurso.casaId, versionId: fila.versionId, revision: actualizada.revision };
+}
+
+export async function copiarVersionBorrador(q, casaId, versionId, ahora) {
+  const { rows: [version] } = await q(
+    "INSERT INTO versiones_anuncio (casa_id, cuenta_id, numero, titulo, descripcion, responsable_id, creado_en, actualizado_en, operacion, importe_centavos, unidad, departamento, municipio, zona, dormitorios, banos, parqueos, area_terreno_m2, area_construccion_m2) " +
+    "SELECT v.casa_id, v.cuenta_id, (SELECT max(numero) + 1 FROM versiones_anuncio WHERE casa_id = v.casa_id), v.titulo, v.descripcion, v.responsable_id, $3, $3, v.operacion, v.importe_centavos, v.unidad, v.departamento, v.municipio, v.zona, v.dormitorios, v.banos, v.parqueos, v.area_terreno_m2, v.area_construccion_m2 " +
+    "FROM versiones_anuncio v WHERE v.id = $2 AND v.casa_id = $1 RETURNING id::text AS \"versionId\", revision",
+    [casaId, versionId, ahora]
+  );
+  return version;
+}
+
+export async function crearBorradorSucesor(q, recurso, ahora) {
+  if (recurso.versionPendienteId) throw new PublicError(409, 'La versión enviada está en revisión.');
+  const { rows: [ultima] } = await q(SELECT_VERSION_EDITABLE, [recurso.casaId, recurso.cuentaId]);
+  if (ultima?.estado === 'borrador') {
+    return { versionId: ultima.versionId, revision: ultima.revision, repetida: true };
+  }
+  if (!recurso.versionAprobadaId) throw new PublicError(409, 'Todavía no hay una versión aprobada para editar.');
+  const version = await copiarVersionBorrador(q, recurso.casaId, recurso.versionAprobadaId, ahora);
+  return { ...version, repetida: false };
+}
+
+const ACCIONES_DISPONIBILIDAD = new Map([
+  ['pausar', 'pausada'], ['vender', 'vendida'], ['alquilar', 'alquilada'], ['retirar', 'retirada']
+]);
+
+export async function cambiarDisponibilidad(q, recurso, input, ahora) {
+  const siguiente = ACCIONES_DISPONIBILIDAD.get(input?.accion);
+  const motivo = typeof input?.motivo === 'string' ? input.motivo.trim() : '';
+  if (!siguiente || motivo.length < 5 || motivo.length > 500) {
+    throw new PublicError(422, 'Elige una acción y escribe un motivo de 5 a 500 caracteres.');
+  }
+  const { rows: [anuncio] } = await q(
+    'SELECT a.situacion, v.operacion FROM anuncios a LEFT JOIN versiones_anuncio v ON v.id = a.version_aprobada_id WHERE a.casa_id = $1',
+    [recurso.casaId]
+  );
+  if (anuncio.situacion === siguiente) return { situacion: siguiente, repetida: true };
+  if (!['activa', 'pausada'].includes(anuncio.situacion)) throw new PublicError(409, 'El anuncio ya está cerrado.');
+  if ((siguiente === 'vendida' && anuncio.operacion !== 'venta') ||
+    (siguiente === 'alquilada' && anuncio.operacion !== 'alquiler')) {
+    throw new PublicError(422, 'La acción no corresponde a la operación aprobada.');
+  }
+  await q('UPDATE anuncios SET situacion = $2, disponible = false, actualizado_en = $3 WHERE casa_id = $1',
+    [recurso.casaId, siguiente, ahora]);
+  await q('INSERT INTO cambios_disponibilidad (casa_id, actor_id, situacion, motivo, aplicada_en) VALUES ($1,$2,$3,$4,$5)',
+    [recurso.casaId, recurso.cuentaId, siguiente, motivo, ahora]);
+  return { situacion: siguiente, repetida: false };
+}
+
+// Consulta pública de contacto. Comparte el bloqueo del anuncio con las bajas y nunca
+// cambia registros históricos. La reserva por horario se conecta en T-035.
+export async function registrarContactoCasa(q, casaId, input, ahora) {
+  if (!patronUuid.test(casaId)) throw new PublicError(404, 'Casa no encontrada.');
+  await q('SELECT cu.id FROM cuentas cu JOIN casas c ON c.cuenta_id = cu.id WHERE c.id = $1 FOR SHARE OF cu', [casaId]);
+  await q('SELECT casa_id FROM anuncios WHERE casa_id = $1 FOR SHARE', [casaId]);
+  const casa = await obtenerCasaPublica({ query: q }, casaId);
+  const entrada = validateEntry(input);
+  if (entrada.tipo !== 'contacto') throw new PublicError(422, 'La agenda de esta ficha aún no admite reservas.');
+  const { rows: [responsable] } = await q('SELECT nombre FROM responsables WHERE id = $1', [casa.responsableId]);
+  const huella = createHash('sha256').update(JSON.stringify(entrada)).digest('hex');
+  const { rows: [nueva] } = await q(
+    'INSERT INTO consultas (solicitud,casa_id,version_id,responsable_id,huella,tipo,nombre,correo,movil,consentimiento,aviso,fuente,medio,campana,contenido,creado_en) ' +
+    'VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) ON CONFLICT (solicitud) DO NOTHING RETURNING id::text AS referencia',
+    [entrada.solicitud, casaId, casa.versionId, casa.responsableId, huella, entrada.tipo, entrada.nombre,
+      entrada.correo, entrada.movil, consentText({ responsable: responsable.nombre }), consentVersion,
+      entrada.fuente, entrada.medio, entrada.campana, entrada.contenido, ahora]
+  );
+  if (nueva) return { ...nueva, repetida: false };
+  const { rows: [previa] } = await q('SELECT id::text AS referencia, huella FROM consultas WHERE solicitud = $1 AND casa_id = $2',
+    [entrada.solicitud, casaId]);
+  if (previa?.huella !== huella) throw new PublicError(409, 'La solicitud cambió. Inicia otra.');
+  return { referencia: previa.referencia, repetida: true };
 }

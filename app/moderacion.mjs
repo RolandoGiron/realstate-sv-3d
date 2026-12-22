@@ -1,5 +1,5 @@
 import { PublicError } from './registro.mjs';
-import { obtenerCasaPublica } from './propiedades.mjs';
+import { copiarVersionBorrador, obtenerCasaPublica } from './propiedades.mjs';
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const seleccionarRevision = `SELECT v.id::text AS "versionId", v.titulo, v.descripcion, v.zona,
@@ -22,16 +22,6 @@ export async function leerRevision(db, id) {
   const { rows: [revision] } = await db.query(seleccionarRevision + ' WHERE s.version_id = $1', [id]);
   if (!revision) throw new PublicError(404, 'Revisión no encontrada.');
   return revision;
-}
-
-export async function copiarVersionBorrador(q, casaId, versionId, ahora) {
-  const { rows: [version] } = await q(
-    "INSERT INTO versiones_anuncio (casa_id, cuenta_id, numero, titulo, descripcion, responsable_id, creado_en, actualizado_en, operacion, importe_centavos, unidad, departamento, municipio, zona, dormitorios, banos, parqueos, area_terreno_m2, area_construccion_m2) " +
-    "SELECT v.casa_id, v.cuenta_id, (SELECT max(numero) + 1 FROM versiones_anuncio WHERE casa_id = v.casa_id), v.titulo, v.descripcion, v.responsable_id, $3, $3, v.operacion, v.importe_centavos, v.unidad, v.departamento, v.municipio, v.zona, v.dormitorios, v.banos, v.parqueos, v.area_terreno_m2, v.area_construccion_m2 " +
-    "FROM versiones_anuncio v WHERE v.id = $2 AND v.casa_id = $1 RETURNING id::text AS \"versionId\", revision",
-    [casaId, versionId, ahora]
-  );
-  return version;
 }
 
 const controles = ['responsable', 'derechos', 'privacidad', 'ubicacion', 'medios'];
@@ -66,7 +56,7 @@ export async function decidirRevision(q, actor, versionId, input, ahora) {
   if (rowCount !== 1) throw new PublicError(409, 'La revisión ya cambió o fue resuelta.');
   await q('INSERT INTO decisiones_revision VALUES ($1,$2,$3,$4,$5)', [versionId, actor.cuentaId, decision, motivo, ahora]);
   await q(
-    'UPDATE anuncios SET version_pendiente_id = NULL, version_aprobada_id = CASE WHEN $3 THEN $2::uuid ELSE version_aprobada_id END, disponible = CASE WHEN $3 AND version_aprobada_id IS NULL THEN true ELSE disponible END, actualizado_en = $4 WHERE casa_id = $1',
+    "UPDATE anuncios SET version_pendiente_id = NULL, version_aprobada_id = CASE WHEN $3 THEN $2::uuid ELSE version_aprobada_id END, disponible = CASE WHEN $3 AND version_aprobada_id IS NULL AND situacion = 'activa' THEN true ELSE disponible END, actualizado_en = $4 WHERE casa_id = $1",
     [solicitud.casa, versionId, publicar, ahora]
   );
   const borrador = publicar ? null : await copiarVersionBorrador(q, solicitud.casa, versionId, ahora);
@@ -94,7 +84,7 @@ export async function atenderReporte(q, actor, id, input, ahora) {
   if (!reporte) throw new PublicError(404, 'Reporte no encontrado.');
   if (reporte.atendido_en) throw new PublicError(409, 'El reporte ya fue atendido.');
   if (accion === 'ocultar') {
-    await q('UPDATE anuncios SET disponible = false, actualizado_en = $2 WHERE casa_id = $1', [reporte.casa_id, ahora]);
+    await q("UPDATE anuncios SET disponible = false, situacion = CASE WHEN situacion = 'activa' THEN 'pausada' ELSE situacion END, actualizado_en = $2 WHERE casa_id = $1", [reporte.casa_id, ahora]);
   } else if (accion === 'suspender') {
     const { rowCount } = await q(
       "UPDATE cuentas SET estado = 'suspendida', suspendida_en = $2, version_sesiones = version_sesiones + 1 WHERE id = $1 AND rol = 'anunciante' AND estado = 'activa'",

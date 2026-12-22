@@ -101,7 +101,7 @@ async function aplicar(client, migracion, esquema) {
 // La aplicación solo opera sobre las tablas de negocio. El historial y el esquema
 // pertenecen al rol que aplica las migraciones, también en volúmenes ya inicializados.
 async function configurarAplicacion(client, clave, esquema) {
-  const tablas = ['cuentas', 'responsables', 'casas', 'anuncios', 'versiones_anuncio', 'importaciones_piloto', 'consultas', 'citas', 'tokens_cuenta', 'sesiones', 'solicitudes_revision', 'decisiones_revision', 'reportes_anuncio', 'acciones_moderacion'].map(tabla => `${esquema}.${tabla}`);
+  const tablas = ['cuentas', 'responsables', 'casas', 'anuncios', 'versiones_anuncio', 'importaciones_piloto', 'consultas', 'citas', 'tokens_cuenta', 'sesiones', 'solicitudes_revision', 'decisiones_revision', 'reportes_anuncio', 'acciones_moderacion', 'cambios_disponibilidad'].map(tabla => `${esquema}.${tabla}`);
   const tablasSql = tablas.join(', ');
   await client.query('BEGIN');
   try {

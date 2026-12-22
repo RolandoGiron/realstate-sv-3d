@@ -24,7 +24,8 @@ import {
 import { openRecords, PublicError, saveEntry, slotsFor, validateEntry } from './app/registro.mjs';
 import {
   obtenerCasaPublica, vistaPublicaCasa, crearCasa,
-  obtenerBorradorCasa, guardarBorradorCasa, listarMisPropiedades
+  obtenerBorradorCasa, guardarBorradorCasa, listarMisPropiedades,
+  crearBorradorSucesor, cambiarDisponibilidad, registrarContactoCasa
 } from './app/propiedades.mjs';
 import { autorizarAdministrador, autorizarCasa, exigirCuentaActiva } from './app/permisos.mjs';
 import { directivasCspAlmacenamiento } from './app/almacenamiento.mjs';
@@ -215,7 +216,7 @@ export function createApp(settings = readSettings(), {
           const paginas = url.searchParams.getAll('pagina');
           if (paginas.length > 1) throw new PublicError(400, 'Indica una sola página.');
           const inventario = await listarMisPropiedades(obtenerPool(), cuenta.cuentaId, paginas[0]);
-          const documento = misPropiedadesPage({...settings, usuario, perfil, inventario});
+          const documento = misPropiedadesPage({...settings, usuario, perfil, inventario, csrfToken: tokenCsrfDeSolicitud(req)});
           res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
           return res.end(req.method === 'HEAD' ? undefined : documento);
         }
@@ -246,6 +247,19 @@ export function createApp(settings = readSettings(), {
         }
         // T-018: lectura privada del borrador editable. Responde sin-store para que ninguna
         // caché compartida guarde los datos privados del anunciante.
+        const rutaActividad = /^\/api\/casas\/([^/]+)\/actividad$/.exec(path);
+        if (rutaActividad) {
+          const usuario = await usuarioDeSesion(req);
+          const actividad = await obtenerPool().transaction(async q => {
+            const recurso = await autorizarCasa(usuario, rutaActividad[1], 'consultas', { consulta: q });
+            const consultas = await q(
+              'SELECT c.id::text AS referencia, c.tipo, c.nombre, c.correo, c.movil, c.creado_en, r.nombre AS responsable, t.inicio, t.fin, t.estado FROM consultas c JOIN responsables r ON r.id = c.responsable_id LEFT JOIN citas t ON t.consulta_id = c.id WHERE c.casa_id = $1 AND r.cuenta_id = $2 ORDER BY c.creado_en DESC, c.id DESC LIMIT 100',
+              [recurso.casaId, recurso.cuentaId]
+            );
+            return consultas.rows;
+          });
+          return json(res, 200, { actividad });
+        }
         const rutaBorrador = /^\/api\/casas\/([^/]+)\/borrador$/.exec(path);
         if (rutaBorrador) {
           let casaId;
@@ -364,6 +378,31 @@ export function createApp(settings = readSettings(), {
           return crearCasa(q, cuenta.cuentaId, input, { ahora });
         });
         return json(res, 201, creada);
+      }
+      const rutaGestion = /^\/api\/casas\/([^/]+)\/(borrador|disponibilidad)$/.exec(path);
+      if (req.method === 'POST' && rutaGestion) {
+        if (!origenPermitido(req, { requerido: true })) throw new PublicError(403, mensajeOrigen(path));
+        const usuario = await usuarioDeSesion(req);
+        if (!usuario) throw new PublicError(401, 'Inicia sesión para continuar.');
+        if (!csrfValido(req, tokenSesionDeSolicitud(req))) throw new PublicError(403, 'Falta o no coincide el token CSRF.');
+        const input = await body(req);
+        const resultado = await obtenerPool().transaction(async q => {
+          const recurso = await autorizarCasa(usuario, rutaGestion[1], 'editar', {
+            consulta: q, bloquear: 'actualizar'
+          });
+          return rutaGestion[2] === 'borrador' ? crearBorradorSucesor(q, recurso, clock())
+            : cambiarDisponibilidad(q, recurso, input, clock());
+        });
+        return json(res, rutaGestion[2] === 'borrador' && !resultado.repetida ? 201 : 200, resultado);
+      }
+      const rutaContacto = /^\/api\/casas\/([^/]+)\/solicitudes$/.exec(path);
+      if (req.method === 'POST' && rutaContacto) {
+        if (!origenPermitido(req, { requerido: true })) throw new PublicError(403, mensajeOrigen(path));
+        const peer = settings.proxy && isIP(req.headers['x-real-ip'] || '') ? req.headers['x-real-ip'] : req.socket.remoteAddress;
+        limit(peer);
+        const entrada = await body(req);
+        const resultado = await obtenerPool().transaction(q => registrarContactoCasa(q, rutaContacto[1], entrada, clock()));
+        return json(res, resultado.repetida ? 200 : 201, resultado);
       }
       const rutaReporte = /^\/api\/casas\/([^/]+)\/reportes$/.exec(path);
       if (req.method === 'POST' && rutaReporte) {

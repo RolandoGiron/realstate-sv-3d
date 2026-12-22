@@ -130,16 +130,32 @@ ${ayuda ? `<span class="fine">${esc(ayuda)}</span>` : ''}</label>
 <p class="field-error" id="perfil-error-${id}" role="status"></p>`;
 }
 
-function inventarioPrivado({ casas, pagina, siguiente }) {
+function inventarioPrivado({ casas, pagina, siguiente }, csrfToken) {
   const estados = { borrador: 'Borrador', pendiente: 'En revisión', aprobada: 'Aprobada', rechazada: 'Requiere cambios' };
+  const situaciones = { pausada: 'Pausada', vendida: 'Vendida', alquilada: 'Alquilada', retirada: 'Retirada' };
   const filas = casas.map(casa => {
     const id = encodeURIComponent(casa.id);
     const importe = formatearImporte(Number(casa.importe), casa.operacion) || 'Importe pendiente';
+    const gestion = casa.aprobada && ['activa', 'pausada'].includes(casa.situacion)
+      ? `<details><summary>Disponibilidad</summary>
+<form data-moderar data-recargar method="post" action="/api/casas/${id}/disponibilidad" data-csrf="${esc(csrfToken)}">
+<label>Acción <select name="accion"><option value="pausar">Pausar</option>
+<option value="vender">Marcar como vendida</option><option value="alquilar">Marcar como alquilada</option>
+<option value="retirar">Retirar</option></select></label>
+<label>Motivo <textarea name="motivo" required minlength="5" maxlength="500"></textarea></label>
+<button type="submit">Guardar disponibilidad</button><p role="status"></p></form></details>` : '';
+    const editarPublicada = casa.aprobada && casa.estado === 'aprobada'
+      ? `<form data-moderar data-destino="/mis-propiedades/${id}/editar" method="post"
+  action="/api/casas/${id}/borrador" data-csrf="${esc(csrfToken)}">
+<button type="submit">Preparar cambios</button><p role="status"></p></form>` : '';
     return `<li><strong>${esc(casa.titulo)}</strong>
 <p>${esc(etiquetaOperacion(casa.operacion) || 'Operación pendiente')} · ${esc(importe)}</p>
-<p>${casa.publica ? 'Visible al público' : 'Sin publicación activa'} · ${esc(estados[casa.estado] || casa.estado)} · Revisión ${esc(casa.revision)}</p>
+<p>${casa.publica ? 'Visible al público' : situaciones[casa.situacion] || 'Sin publicación activa'} · ${esc(estados[casa.estado] || casa.estado)} · Revisión ${esc(casa.revision)}</p>
 ${casa.estado === 'borrador' ? `<a href="/mis-propiedades/${id}/editar">Editar borrador</a> · <a href="/mis-propiedades/${id}/previsualizar">Previsualizar</a>` : ''}
-${casa.publica ? `<a href="/api/casas/${id}">Enlace público</a>` : ''}</li>`;
+${casa.publica ? `<a href="/api/casas/${id}">Enlace público</a>` : ''}
+${editarPublicada}
+${casa.aprobada ? `<a href="/api/casas/${id}/actividad">Historial de consultas y citas</a>` : ''}
+${gestion}</li>`;
   }).join('');
   return `<div id="mis-casas">${filas ? `<ul>${filas}</ul>` :
     `<p>${pagina === 1 ? 'Todavía no tienes propiedades.' : 'Esta página no tiene propiedades.'}</p>`}
@@ -149,7 +165,7 @@ ${pagina > 1 ? `<a href="?pagina=${pagina - 1}">Anterior</a>` : ''}
 ${siguiente ? `<a href="?pagina=${pagina + 1}">Siguiente</a>` : ''}</nav>` : ''}</div>`;
 }
 
-export function misPropiedadesPage({house, origin, usuario, perfil, inventario}) {
+export function misPropiedadesPage({house, origin, usuario, perfil, inventario, csrfToken}) {
   const preview = house.demostracion ? 'Demostración · ' : '';
   const publico = perfil?.publico ?? {};
   const privado = perfil?.privado ?? {};
@@ -171,7 +187,7 @@ export function misPropiedadesPage({house, origin, usuario, perfil, inventario})
 <title>${preview}Mis propiedades · Casa Abierta</title>
 <meta name="description" content="Panel privado del anunciante en Casa Abierta.">
 <meta name="robots" content="noindex,nofollow">
-<link rel="stylesheet" href="/casa.css"><script type="module" src="/perfil.js"></script></head><body>
+<link rel="stylesheet" href="/casa.css"><script type="module" src="/perfil.js"></script><script type="module" src="/moderacion.js"></script></head><body>
 <a class="skip" href="#perfil">Ir a tu perfil</a>
 <header><div class="wrap top"><a class="brand" href="/"><i class="brand-mark" aria-hidden="true"></i>Casa Abierta</a>
 <nav aria-label="Navegación"><a href="/">Inicio</a><a href="/mis-propiedades" aria-current="page">Mis propiedades</a></nav></div></header>
@@ -202,7 +218,7 @@ ${campoPerfil({ id: 'contactoMovil', etiqueta: 'Móvil de contacto', ayuda: 'Opc
 </form>
 <noscript><p>Activa JavaScript para guardar tu perfil.</p></noscript></section>
 <section class="card" aria-labelledby="titulo-casas"><h3 id="titulo-casas">Tus casas</h3>
-${inventarioPrivado(inventario)}
+${inventarioPrivado(inventario, csrfToken)}
 <p><a href="/publicar">Publicar una casa</a></p></section>
 </div>
 </div></main><footer class="wrap"><span class="brand">Casa Abierta</span><span>${esc(origin)} · Panel del anunciante</span></footer>

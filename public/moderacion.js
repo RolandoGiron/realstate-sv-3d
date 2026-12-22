@@ -19,7 +19,11 @@ for (const form of document.querySelectorAll('form[data-moderar]')) {
       });
       const cuerpo = await respuesta.json();
       mensaje.textContent = respuesta.ok ? 'Decisión guardada.' : cuerpo.error;
-      if (respuesta.ok) return;
+      if (respuesta.ok) {
+        if (form.dataset.destino) window.location.assign(form.dataset.destino);
+        else if ('recargar' in form.dataset) window.location.reload();
+        return;
+      }
     } catch {
       mensaje.textContent = 'No se pudo confirmar la decisión. Actualiza la página para comprobar su estado.';
     }
