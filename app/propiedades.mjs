@@ -2,7 +2,7 @@ import { createPool, databaseUrl } from './db.mjs';
 import { createHash } from 'node:crypto';
 import { consentText, consentVersion } from './config.mjs';
 import { PublicError, validateEntry } from './registro.mjs';
-import { buscarDepartamento, buscarMunicipio } from './territorio.mjs';
+import { DEPARTAMENTOS_SV, buscarDepartamento, buscarMunicipio } from './territorio.mjs';
 import { MONEDA, OPERACIONES, analizarImporte, importeDeCentavos, unidadDeOperacion } from '../public/moneda.js';
 
 // Lectura pública de una casa. Devuelve la versión aprobada y disponible con los
@@ -834,6 +834,48 @@ const mediosCatalogo = `
 
 const clavePortada = "COALESCE(foto.variantes#>>'{miniatura,clave}', video.salidas#>>'{portada,clave}')";
 
+function filtrosCatalogo(parametros) {
+  const filtros = {};
+  for (const nombre of ['operacion', 'departamento', 'municipio', 'precioMin', 'precioMax', 'habitaciones', 'banos', 'recorrido']) {
+    const valores = parametros.getAll(nombre);
+    if (valores.length > 1) throw new PublicError(400, 'Cada filtro admite un solo valor.');
+    if (valores[0]) filtros[nombre] = valores[0];
+  }
+  if (filtros.operacion && !OPERACIONES.includes(filtros.operacion)) {
+    throw new PublicError(400, 'Elige venta o alquiler.');
+  }
+  if (filtros.recorrido && !['fotos', 'video'].includes(filtros.recorrido)) {
+    throw new PublicError(400, 'Elige fotos o video.');
+  }
+  if (filtros.departamento) {
+    const departamento = buscarDepartamento(filtros.departamento);
+    if (!departamento) throw new PublicError(400, 'Departamento desconocido.');
+    filtros.departamento = departamento.nombre;
+  }
+  if (filtros.municipio) {
+    const opciones = filtros.departamento ? [buscarDepartamento(filtros.departamento)] : DEPARTAMENTOS_SV;
+    const municipio = opciones.map(d => buscarMunicipio(d.nombre, filtros.municipio)).find(Boolean);
+    if (!municipio) throw new PublicError(400, 'El municipio debe corresponder al departamento.');
+    filtros.municipio = municipio;
+  }
+  for (const campo of ['habitaciones', 'banos']) {
+    if (filtros[campo] && !/^(0|[1-9]\d?)$/.test(filtros[campo])) {
+      throw new PublicError(400, 'Indica una cantidad entera de 0 a 99.');
+    }
+  }
+  const precios = {};
+  for (const campo of ['precioMin', 'precioMax']) {
+    if (!filtros[campo]) continue;
+    const importe = analizarImporte(filtros[campo]);
+    if (!/^\d+(\.\d{1,2})?$/.test(filtros[campo]) || (importe.error && importe.error !== 'cero')) {
+      throw new PublicError(400, 'Indica un precio válido en USD, con hasta dos decimales.');
+    }
+    precios[campo] = importe.centavos ?? 0;
+  }
+  if (precios.precioMin > precios.precioMax) throw new PublicError(400, 'El precio máximo es menor que el mínimo.');
+  return { filtros, precios };
+}
+
 export async function listarCatalogo(db, parametros) {
   const limite = 12;
   const valor = parametros.get('pagina') ?? '1';
@@ -841,20 +883,34 @@ export async function listarCatalogo(db, parametros) {
   if (!/^[1-9]\d*$/.test(valor) || !Number.isSafeInteger(pagina * limite) || parametros.getAll('pagina').length > 1) {
     throw new PublicError(400, 'Indica una página válida.');
   }
+  const { filtros, precios } = filtrosCatalogo(parametros);
+  const valores = [limite + 1, (pagina - 1) * limite];
+  const condiciones = [`${clavePortada} IS NOT NULL`];
+  function filtrar(expresion, valor) {
+    if (valor !== undefined) condiciones.push(`${expresion} $${valores.push(valor)}`);
+  }
+  filtrar('c.operacion =', filtros.operacion);
+  filtrar('c.departamento =', filtros.departamento);
+  filtrar('c.municipio =', filtros.municipio);
+  filtrar('c."importeCentavos" >=', precios.precioMin);
+  filtrar('c."importeCentavos" <=', precios.precioMax);
+  filtrar('c.dormitorios >=', filtros.habitaciones);
+  filtrar('c.banos >=', filtros.banos);
+  if (filtros.recorrido) condiciones.push(filtros.recorrido === 'video' ? 'video.salidas IS NOT NULL' : 'video.salidas IS NULL');
   const { rows } = await db.query(`
     SELECT c.*,
       CASE WHEN video.salidas IS NULL THEN 'fotos' ELSE 'video' END AS recorrido
     ${mediosCatalogo}
-    WHERE ${clavePortada} IS NOT NULL
+    WHERE ${condiciones.join(' AND ')}
     ORDER BY c.aprobada_en DESC NULLS LAST, c."casaId" DESC
-    LIMIT $1 OFFSET $2`, [limite + 1, (pagina - 1) * limite]);
+    LIMIT $1 OFFSET $2`, valores);
   const casas = rows.slice(0, limite).map(fila => {
     const { casaId, versionId, alias, titulo, departamento, municipio, zona } = vistaPublicaCasa(fila);
     return { casaId, versionId, alias, titulo, departamento, municipio, zona,
       operacion: fila.operacion, importeCentavos: fila.importeCentavos === null ? null : Number(fila.importeCentavos),
       recorrido: fila.recorrido, portada: `/api/casas/${casaId}/portada/${versionId}` };
   });
-  return { pagina, siguiente: rows.length > limite, casas };
+  return { pagina, siguiente: rows.length > limite, filtros, casas };
 }
 
 export async function clavePortadaPublica(db, casaId, versionId) {

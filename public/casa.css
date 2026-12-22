@@ -45,3 +45,12 @@ header{background:var(--cream)}.top{display:flex;align-items:center;justify-cont
   .cabecera-portal nav { flex: 1; justify-content: flex-end; white-space: nowrap }
   .cabecera-portal .button { font-size: .84rem; padding: 8px 10px; min-height: 44px }
 }
+.filtros { background: var(--soft); padding: 20px; border-radius: 14px; display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 14px; margin-bottom: 30px }
+.filtros label.field { margin: 0; min-width: 0 }
+.filtros div { grid-column: 1/-1; display: flex; align-items: center; flex-wrap: wrap; gap: 16px; font-size: .88rem }
+.filtros button { width: auto }
+@media (max-width: 800px) {
+  .filtros { grid-template-columns: repeat(2,minmax(0,1fr)); padding: 14px; gap: 10px }
+  .filtros label.field { font-size: .8rem }
+  .filtros div { gap: 10px }
+}

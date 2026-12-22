@@ -1,3 +1,4 @@
+import { DEPARTAMENTOS_SV } from './territorio.mjs';
 import { esc } from './pagina.mjs';
 import { etiquetaOperacion, formatearImporte } from '../public/moneda.js';
 
@@ -29,16 +30,40 @@ export function portal(titulo, contenido) {
     <main class="wrap portal" id="contenido">${contenido}</main></body></html>`;
 }
 
+function formulario(filtros) {
+  function selector(nombre, texto, opciones) {
+    return `<label class="field">${texto}<select name="${nombre}"><option value="">Cualquiera</option>
+      ${opciones.map(([valor, etiqueta]) => `<option value="${esc(valor)}"${valor === filtros[nombre] ? ' selected' : ''}>${esc(etiqueta)}</option>`).join('')}
+    </select></label>`;
+  }
+  function numero(nombre, texto, precio = false) {
+    return `<label class="field">${texto}<input name="${nombre}" type="number" min="0"
+      ${precio ? 'step="0.01" max="99999999999.99" inputmode="decimal"' : 'step="1" max="99" inputmode="numeric"'}
+      value="${esc(filtros[nombre])}"></label>`;
+  }
+  return `<form class="filtros" method="get" action="/" aria-label="Buscar casas">
+    ${selector('operacion', 'Operación', [['venta','Venta · total'], ['alquiler','Alquiler · mensual']])}
+    ${selector('departamento', 'Departamento', DEPARTAMENTOS_SV.map(d => [d.nombre, d.nombre]))}
+    ${selector('municipio', 'Municipio', DEPARTAMENTOS_SV.flatMap(d => d.municipios.map(m => [m, m])))}
+    ${selector('recorrido', 'Recorrido', [['fotos','Solo fotos'], ['video','Video guiado']])}
+    ${numero('precioMin', 'Desde (USD)', true)}${numero('precioMax', 'Hasta (USD)', true)}
+    ${numero('habitaciones', 'Habitaciones mín.')}${numero('banos', 'Baños mín.')}
+    <div><button class="button primary" type="submit">Buscar casas</button><a href="/">Limpiar búsqueda</a></div>
+  </form>`;
+}
+
 export function paginaCatalogo(resultado, error = '') {
   const titulo = 'Casas en El Salvador';
   const inicio = `<h1>${titulo}</h1>`;
   if (error) return portal(titulo, inicio + `<p role="alert">${esc(error)}</p><a href="">Reintentar</a> · <a href="/">Ver todas</a>`);
-  const { casas, pagina, siguiente } = resultado;
+  const { casas, pagina, siguiente, filtros } = resultado;
+  const enlace = numero => esc('?' + new URLSearchParams({ ...filtros, pagina: numero }));
   return portal(titulo, inicio + `
+    ${formulario(filtros)}
     ${casas.length ? `<section class="catalogo" aria-label="Casas disponibles">${casas.map(tarjeta).join('')}</section>`
-      : '<p>Por ahora no hay casas disponibles en esta página.</p>'}
+      : '<p>Por ahora no hay casas para esta búsqueda en esta página.</p>'}
     <nav class="paginas" aria-label="Páginas">
-      ${pagina > 1 ? `<a href="?pagina=${pagina - 1}">← Anterior</a>` : ''}
-      ${siguiente ? `<a href="?pagina=${pagina + 1}">Siguiente →</a>` : ''}
+      ${pagina > 1 ? `<a href="${enlace(pagina - 1)}">← Anterior</a>` : ''}
+      ${siguiente ? `<a href="${enlace(pagina + 1)}">Siguiente →</a>` : ''}
     </nav>`);
 }
