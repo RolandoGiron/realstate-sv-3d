@@ -54,7 +54,7 @@ function resolverContexto(opciones) {
   if (typeof opciones !== 'object' || Array.isArray(opciones)) {
     throw new TypeError('Las opciones de autorización no son válidas.');
   }
-  const bloquear = Boolean(opciones.bloquear);
+  const bloquear = opciones.bloquear === 'actualizar' ? 'actualizar' : Boolean(opciones.bloquear);
   if (esConsulta(opciones.consulta)) return { consulta: opciones.consulta, propio: false, bloquear };
   if (esConsulta(opciones.db)) return { consulta: opciones.db, propio: false, bloquear };
   if (esConsulta(opciones.pool)) return { consulta: opciones.pool, propio: false, bloquear };
@@ -78,7 +78,8 @@ function normalizarAccion(accion) {
 }
 
 async function leerCuenta(contexto, cuentaId) {
-  const bloqueo = contexto.bloquear ? ' FOR SHARE' : '';
+  const bloqueo = contexto.bloquear === 'actualizar' ? ' FOR UPDATE'
+    : contexto.bloquear ? ' FOR SHARE' : '';
   const { rows } = await ejecutar(contexto.consulta, `
     SELECT id::text AS "cuentaId",
            rol,

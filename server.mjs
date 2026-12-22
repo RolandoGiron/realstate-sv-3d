@@ -246,7 +246,7 @@ export function createApp(settings = readSettings(), {
         const input = await body(req);
         const ahora = clock();
         const perfil = await obtenerPool().transaction(async q => {
-          const cuenta = await exigirCuentaActiva(usuario, { consulta: q, bloquear: true });
+          const cuenta = await exigirCuentaActiva(usuario, { consulta: q, bloquear: 'actualizar' });
           return guardarPerfil(q, cuenta.cuentaId, input, { ahora });
         });
         return json(res, 200, { perfil, mensaje: 'Perfil guardado.' });

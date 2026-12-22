@@ -669,3 +669,30 @@ test('el panel reserva el listado de casas para T-019', {
       + 'el panel solo anuncia el espacio del listado.');
   });
 });
+
+test('permite llegar al perfil desde el panel y conserva dos cambios parciales simultáneos', {
+  skip: sinBase ? pendiente : false
+}, async () => {
+  await conEntorno(async entorno => {
+    const correo = 'perfil.concurrente@example.test';
+    await crearCuenta(entorno, correo, '198.51.100.55');
+    const sesion = await abrirSesion(entorno, correo);
+    const panel = await leerPerfil(entorno, sesion, { ruta: '/panel' });
+    assert.equal(panel.status, 200);
+    const enlace = (await panel.text()).match(/href="(\/mis-propiedades)"/);
+    assert.ok(enlace);
+    assert.equal((await leerPerfil(entorno, sesion, { ruta: enlace[1] })).status, 200);
+
+    const inicial = await guardarPerfil(entorno, sesion, PERFILES_FICTICIOS.propietario);
+    assert.equal(inicial.status, 200);
+    await inicial.text();
+    const respuestas = await Promise.all([
+      guardarPerfil(entorno, sesion, { nombreVisible: 'Nombre actualizado' }),
+      guardarPerfil(entorno, sesion, { descripcionPublica: 'Descripción actualizada' })
+    ]);
+    assert.deepEqual(respuestas.map(r => r.status), [200, 200]);
+    const { perfil } = await (await leerPerfil(entorno, sesion)).json();
+    assert.equal(perfil.publico.nombreVisible, 'Nombre actualizado');
+    assert.equal(perfil.publico.descripcionPublica, 'Descripción actualizada');
+  });
+});

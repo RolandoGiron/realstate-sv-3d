@@ -27,6 +27,7 @@ if (form && message && button) {
       }
       form.reset();
       message.textContent = result.mensaje || 'Sesión iniciada.';
+      window.location.assign('/mis-propiedades');
     } catch (error) {
       message.textContent = error instanceof TypeError
         ? 'Se interrumpió la conexión. Intenta de nuevo.'

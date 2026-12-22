@@ -77,7 +77,7 @@ export function panelPage({house, origin, usuario}) {
 <h2>${esc(titulo)}</h2>
 <p>Sesión activa para el rol ${esc(usuario?.rol || 'anunciante')}.</p></div>
 <div class="card"><p>${esc(verificacion)}</p>
-<p class="fine">Desde aquí administrarás tus propiedades y tu perfil cuando completes los siguientes pasos.</p>
+<p><a href="/mis-propiedades">Mis propiedades y perfil</a></p>
 <p><a href="/">Volver a la portada</a></p></div>
 </div></main><footer class="wrap"><span class="brand">Casa Abierta</span><span>${esc(origin)} · Panel privado</span></footer>
 </body></html>`;
