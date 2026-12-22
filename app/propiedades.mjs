@@ -19,7 +19,7 @@ export async function listarMisPropiedades(db, cuentaId, paginaEntrada = '1') {
   const { rows } = await db.query(`
     SELECT c.id::text AS id, v.titulo, v.operacion, v.importe_centavos::text AS importe,
            v.estado, v.revision,
-           (a.disponible AND visible.estado = 'aprobada') IS TRUE AS publica
+           (a.disponible AND visible.estado = 'aprobada' AND visible.responsable_id IS NOT NULL) IS TRUE AS publica
     FROM casas c
     JOIN anuncios a ON a.casa_id = c.id AND a.cuenta_id = c.cuenta_id
     JOIN LATERAL (
@@ -50,10 +50,10 @@ export function vistaPublicaCasa(casa) {
   if (!casa || typeof casa !== 'object') throw new PublicError(404, 'Casa no encontrada.');
   const publica = {};
   for (const campo of CAMPOS_PUBLICOS_CASA) publica[campo] = casa[campo] ?? null;
-  // Hasta que T-021 pueda acreditar su revisión, una ficha con ubicación solo
-  // publica campos estructurados. Conserva el texto de las fichas legadas.
+  // Las fichas con ubicación requieren una aprobación de moderación de esa versión.
+  // Las fichas legadas conservan sus textos salvo direcciones o coordenadas reconocibles.
   for (const campo of CAMPOS_TEXTO_LIBRE) {
-    if (casa.departamento != null || casa.municipio != null || casa.zona != null
+    if ((!casa.textoRevisado && (casa.departamento != null || casa.municipio != null || casa.zona != null))
       || contieneUbicacionExacta(publica[campo])) publica[campo] = null;
   }
   return publica;
@@ -99,6 +99,7 @@ export async function obtenerCasaPublica(primero, segundo) {
              ve.id::text AS "versionId",
              ve.responsable_id::text AS "responsableId",
              an.alias,
+             EXISTS (SELECT 1 FROM decisiones_revision d WHERE d.version_id = ve.id AND d.decision = 'aprobar') AS "textoRevisado",
              ve.titulo,
              ve.descripcion,
              ve.departamento,
@@ -117,6 +118,7 @@ export async function obtenerCasaPublica(primero, segundo) {
        AND ve.casa_id = an.casa_id
        AND ve.cuenta_id = an.cuenta_id
       WHERE an.casa_id = $1::uuid
+        AND cu.estado = 'activa'
         AND an.disponible = true
         AND ve.estado = 'aprobada'
         AND ve.responsable_id IS NOT NULL
@@ -127,6 +129,7 @@ export async function obtenerCasaPublica(primero, segundo) {
       casaId: fila.casaId,
       versionId: fila.versionId,
       responsableId: fila.responsableId,
+      textoRevisado: fila.textoRevisado,
       alias: fila.alias,
       titulo: fila.titulo,
       descripcion: fila.descripcion,

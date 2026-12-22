@@ -1,3 +1,4 @@
+import { atenderReporte, colaModeracion, decidirRevision, leerRevision, registrarReporte } from './app/moderacion.mjs';
 import { datosPrevia, enviarRevision } from './app/envios.mjs';
 import { createServer } from 'node:http';
 import { createReadStream, statSync } from 'node:fs';
@@ -6,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { isIP } from 'node:net';
 import { createHash } from 'node:crypto';
 import { readSettings, root } from './app/config.mjs';
-import { page, registroPage, ingresarPage, verificacionPage, recuperacionPage, panelPage, adminPage, misPropiedadesPage, publicarPage, previsualizarPage } from './app/pagina.mjs';
+import { page, registroPage, ingresarPage, verificacionPage, recuperacionPage, panelPage, adminPage, revisionPage, misPropiedadesPage, publicarPage, previsualizarPage } from './app/pagina.mjs';
 import { crearAdaptadorCorreo, crearTransporteSmtp, crearTransporteArchivo } from './app/correo.mjs';
 import { createPool, databaseUrl } from './app/db.mjs';
 import {
@@ -46,7 +47,7 @@ function politicaCsp(r2) {
   ].join('; ');
 }
 
-const staticNames = new Map(['casa.css','casa.js','visor.js','registro.js','cuenta.js','sesion.js','perfil.js','moneda.js','publicar.js','enviar.js'].map(f => ['/' + f, join(root,'public',f)]));
+const staticNames = new Map(['casa.css','casa.js','visor.js','registro.js','cuenta.js','sesion.js','perfil.js','moneda.js','publicar.js','enviar.js','moderacion.js'].map(f => ['/' + f, join(root,'public',f)]));
 const mime = {'.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.png':'image/png'};
 const privateHeaders = {'Cache-Control':'no-store'};
 function json(res,status,data) {
@@ -109,6 +110,7 @@ export function createApp(settings = readSettings(), {
     transporte: transporteCorreo || transportePorDefecto
   });
   const limit = rateLimit();
+  const limitarReportes = rateLimit({ max: 5, message: 'Espera antes de enviar otro reporte.' });
   const limitRegistroOrigen = rateLimit({max: 10, message: 'Hay varios intentos de registro. Intenta de nuevo en 15 minutos.'});
   const limitRegistroCuenta = rateLimit({max: 5, message: 'Hay varios intentos de registro. Intenta de nuevo en 15 minutos.'});
   const limitCorreoOrigen = rateLimit({max: 20, message: 'Hay varias solicitudes recientes. Intenta en 15 minutos.'});
@@ -157,7 +159,8 @@ export function createApp(settings = readSettings(), {
       const url = new URL(req.url,settings.origin);
       const path = url.pathname;
       if (path === '/api/admin' || path.startsWith('/api/admin/')) {
-        await autorizarAdministrador(await usuarioDeSesion(req), { obtenerPool });
+        const usuario = await usuarioDeSesion(req);
+        await autorizarAdministrador(usuario, { obtenerPool });
         if (req.method !== 'GET' && req.method !== 'HEAD') {
           if (!origenPermitido(req, { requerido: true })) {
             throw new PublicError(403, 'Confirma la operación desde el panel administrativo.');
@@ -167,14 +170,29 @@ export function createApp(settings = readSettings(), {
             throw new PublicError(403, 'Falta o no coincide el token CSRF.');
           }
         }
+        const decision = /^\/api\/admin\/revisiones\/([^/]+)\/decision$/.exec(path);
+        const reporte = /^\/api\/admin\/reportes\/([^/]+)\/atender$/.exec(path);
+        if (req.method === 'POST' && (decision || reporte)) {
+          const input = await body(req);
+          const resultado = await obtenerPool().transaction(async q => {
+            const actor = await autorizarAdministrador(usuario, { consulta: q, bloquear: true });
+            return decision ? decidirRevision(q, actor, decision[1], input, clock())
+              : atenderReporte(q, actor, reporte[1], input, clock());
+          });
+          return json(res, 200, resultado);
+        }
         throw new PublicError(404, 'Página no encontrada.');
       }
       if (path === '/admin' || path.startsWith('/admin/')) {
         const admin = await autorizarAdministrador(await usuarioDeSesion(req), { obtenerPool });
-        if (path !== '/admin' || (req.method !== 'GET' && req.method !== 'HEAD')) {
+        const detalle = /^\/admin\/revisiones\/([^/]+)$/.exec(path);
+        if ((path !== '/admin' && !detalle) || (req.method !== 'GET' && req.method !== 'HEAD')) {
           throw new PublicError(404, 'Página no encontrada.');
         }
-        const documento = adminPage({...settings, usuario: admin});
+        const csrfToken = tokenCsrfDeSolicitud(req);
+        const documento = detalle
+          ? revisionPage({ revision: await leerRevision(obtenerPool(), detalle[1]), csrfToken })
+          : adminPage({ ...settings, usuario: admin, cola: await colaModeracion(obtenerPool()), csrfToken });
         res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
         return res.end(req.method === 'HEAD' ? undefined : documento);
       }
@@ -346,6 +364,13 @@ export function createApp(settings = readSettings(), {
           return crearCasa(q, cuenta.cuentaId, input, { ahora });
         });
         return json(res, 201, creada);
+      }
+      const rutaReporte = /^\/api\/casas\/([^/]+)\/reportes$/.exec(path);
+      if (req.method === 'POST' && rutaReporte) {
+        if (!origenPermitido(req, { requerido: true })) throw new PublicError(403, mensajeOrigen(path));
+        const peer = settings.proxy && isIP(req.headers['x-real-ip'] || '') ? req.headers['x-real-ip'] : req.socket.remoteAddress;
+        limitarReportes(peer);
+        return json(res, 201, await registrarReporte(obtenerPool(), rutaReporte[1], await body(req), clock()));
       }
       const rutaEnvio = /^\/api\/casas\/([^/]+)\/enviar$/.exec(path);
       if (req.method === 'POST' && rutaEnvio) {

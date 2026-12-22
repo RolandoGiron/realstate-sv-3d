@@ -85,14 +85,14 @@ export function panelPage({house, origin, usuario}) {
 </body></html>`;
 }
 
-export function adminPage({house, origin, usuario}) {
+export function adminPage({house, origin, usuario, cola, csrfToken}) {
   const preview = house.demostracion ? 'Demostración · ' : '';
   return `<!doctype html><html lang="es-SV"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${preview}Administración · Casa Abierta</title>
 <meta name="description" content="Panel administrativo privado de Casa Abierta.">
 <meta name="robots" content="noindex,nofollow">
-<link rel="stylesheet" href="/casa.css"></head><body>
+<link rel="stylesheet" href="/casa.css"><script type="module" src="/moderacion.js"></script></head><body>
 <a class="skip" href="#admin">Ir a administración</a>
 <header><div class="wrap top"><a class="brand" href="/"><i class="brand-mark" aria-hidden="true"></i>Casa Abierta</a>
 <nav aria-label="Navegación"><a href="/">Inicio</a><a href="/admin" aria-current="page">Administración</a></nav></div></header>
@@ -100,8 +100,18 @@ export function adminPage({house, origin, usuario}) {
 <div class="contact-copy"><p class="kicker">${house.demostracion ? 'Demostración · ' : ''}Administración</p>
 <h2>Panel administrativo</h2>
 <p>Sesión administrativa activa para el rol ${esc(usuario?.rol || 'administrador')}.</p></div>
-<div class="card"><p>Las colas de revisión, reportes y cuentas se incorporarán en los siguientes pasos.</p>
-<p class="fine">Esta vista está restringida al rol administrativo.</p>
+<div class="card"><h3>Revisiones pendientes</h3>
+${cola.pendientes.length ? `<ul>${cola.pendientes.map(item =>
+    `<li><a href="/admin/revisiones/${encodeURIComponent(item.id)}">${esc(item.titulo)}</a></li>`).join('')}</ul>` :
+    '<p>No hay revisiones pendientes.</p>'}
+<h3>Reportes</h3>
+${cola.reportes.length ? cola.reportes.map(reporte => `<form data-moderar method="post"
+  action="/api/admin/reportes/${encodeURIComponent(reporte.id)}/atender" data-csrf="${esc(csrfToken)}">
+<p>${esc(reporte.motivo)}</p><label>Acción <select name="accion">
+<option value="cerrar">Cerrar reporte</option><option value="ocultar">Ocultar anuncio</option>
+<option value="suspender">Suspender cuenta</option></select></label>
+<label>Motivo <textarea name="motivo" required minlength="5" maxlength="500"></textarea></label>
+<button type="submit">Guardar acción</button><p role="status"></p></form>`).join('') : '<p>No hay reportes pendientes.</p>'}
 <p><a href="/">Volver a la portada</a></p></div>
 </div></main><footer class="wrap"><span class="brand">Casa Abierta</span><span>${esc(origin)} · Administración</span></footer>
 </body></html>`;
@@ -460,4 +470,32 @@ ${medio ? `<figure><img src="${esc(medio)}" alt="Foto de muestra"><figcaption>Me
 <p><label><input type="checkbox" name="recibirContactos" required> Acepto recibir contactos sobre este anuncio.</label></p>
 <button class="button primary" type="submit"${medio ? '' : ' disabled'}>Enviar a revisión</button>
 <p id="envio-msg" role="status" aria-live="polite"></p></form></section></main></body></html>`;
+}
+
+export function revisionPage({ revision, csrfToken }) {
+  const { condiciones } = revision;
+  const horarios = condiciones.horarios.map(h => '<li>Día ' + esc(h.dia) + ' · ' + esc(h.desde) + ' a ' + esc(h.hasta) + '</li>').join('');
+  const controles = { responsable: 'Responsable', derechos: 'Derechos y autorizaciones', privacidad: 'Privacidad del texto',
+    ubicacion: 'Ubicación aproximada', medios: 'Medios' };
+  return `<!doctype html><html lang="es-SV"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow">
+<title>Revisar anuncio · Casa Abierta</title><link rel="stylesheet" href="/casa.css">
+<script type="module" src="/moderacion.js"></script></head><body><main class="wrap panel">
+<p><a href="/admin">Volver a administración</a></p>
+<h1>${esc(revision.titulo)}</h1><p>${esc(revision.descripcion)}</p>
+<p>${esc(revision.departamento)} · ${esc(revision.municipio)} · ${esc(revision.zona)}</p>
+<p>${esc(etiquetaOperacion(revision.operacion))} · ${esc(formatearImporte(Number(revision.importe), revision.operacion))}</p>
+<p>Responsable: ${esc(condiciones.responsable.nombre)} · ${esc(condiciones.contacto)}</p>
+<ul>${horarios}</ul>
+<p>Autorizaciones registradas: ${Object.entries(condiciones.autorizaciones).filter(([, valor]) => valor === true).map(([campo]) => esc(campo)).join(', ')}</p>
+${condiciones.medioMuestra === '/media/muestra/portada.jpg' ? '<img src="/media/muestra/portada.jpg" alt="Foto de muestra">' : ''}
+${revision.decision ? `<p>Decisión: ${esc(revision.decision)} · ${esc(revision.motivo)}</p>` :
+    `<form data-moderar method="post" action="/api/admin/revisiones/${encodeURIComponent(revision.versionId)}/decision"
+  data-csrf="${esc(csrfToken)}" data-revision="${esc(revision.revision)}">
+<label>Decisión <select name="decision"><option value="corregir">Pedir correcciones</option><option value="aprobar">Aprobar</option></select></label>
+<label>Motivo <textarea name="motivo" required minlength="5" maxlength="500"></textarea></label>
+<fieldset><legend>Comprobaciones para aprobar</legend>${Object.entries(controles).map(([campo, nombre]) =>
+    `<label><input type="checkbox" name="${campo}"> ${nombre}</label>`).join('')}</fieldset>
+<button type="submit">Guardar decisión</button><p role="status"></p></form>`}
+</main></body></html>`;
 }
