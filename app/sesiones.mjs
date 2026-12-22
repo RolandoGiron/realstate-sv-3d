@@ -111,7 +111,7 @@ export async function iniciarSesion(pool, {
     const { rows } = await pool.query(
       `SELECT id, rol, correo_verificado_en IS NOT NULL AS correo_verificado,
               contrasena_hash, version_sesiones
-       FROM cuentas WHERE correo = $1`,
+       FROM cuentas WHERE correo = $1 AND estado = 'activa'`,
       [correo]
     );
     fila = rows[0] || null;
@@ -130,7 +130,7 @@ export async function iniciarSesion(pool, {
       `SELECT id, rol, correo_verificado_en IS NOT NULL AS correo_verificado,
               contrasena_hash, version_sesiones
        FROM cuentas
-       WHERE id = $1 AND contrasena_hash = $2
+       WHERE id = $1 AND contrasena_hash = $2 AND estado = 'activa'
        FOR UPDATE`,
       [fila.id, fila.contrasena_hash]
     );

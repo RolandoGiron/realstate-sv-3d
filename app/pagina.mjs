@@ -83,6 +83,28 @@ export function panelPage({house, origin, usuario}) {
 </body></html>`;
 }
 
+export function adminPage({house, origin, usuario}) {
+  const preview = house.demostracion ? 'Demostración · ' : '';
+  return `<!doctype html><html lang="es-SV"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${preview}Administración · Casa Abierta</title>
+<meta name="description" content="Panel administrativo privado de Casa Abierta.">
+<meta name="robots" content="noindex,nofollow">
+<link rel="stylesheet" href="/casa.css"></head><body>
+<a class="skip" href="#admin">Ir a administración</a>
+<header><div class="wrap top"><a class="brand" href="/"><i class="brand-mark" aria-hidden="true"></i>Casa Abierta</a>
+<nav aria-label="Navegación"><a href="/">Inicio</a><a href="/admin" aria-current="page">Administración</a></nav></div></header>
+<main class="contact" id="admin"><div class="wrap contact-grid">
+<div class="contact-copy"><p class="kicker">${house.demostracion ? 'Demostración · ' : ''}Administración</p>
+<h2>Panel administrativo</h2>
+<p>Sesión administrativa activa para el rol ${esc(usuario?.rol || 'administrador')}.</p></div>
+<div class="card"><p>Las colas de revisión, reportes y cuentas se incorporarán en los siguientes pasos.</p>
+<p class="fine">Esta vista está restringida al rol administrativo.</p>
+<p><a href="/">Volver a la portada</a></p></div>
+</div></main><footer class="wrap"><span class="brand">Casa Abierta</span><span>${esc(origin)} · Administración</span></footer>
+</body></html>`;
+}
+
 function cuentaPage({title, kicker, heading, copy, form, origin}) {
   return `<!doctype html><html lang="es-SV"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">

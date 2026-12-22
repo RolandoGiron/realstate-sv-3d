@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { isIP } from 'node:net';
 import { createHash } from 'node:crypto';
 import { readSettings, root } from './app/config.mjs';
-import { page, registroPage, ingresarPage, verificacionPage, recuperacionPage, panelPage } from './app/pagina.mjs';
+import { page, registroPage, ingresarPage, verificacionPage, recuperacionPage, panelPage, adminPage } from './app/pagina.mjs';
 import { crearAdaptadorCorreo, crearTransporteSmtp, crearTransporteArchivo } from './app/correo.mjs';
 import { createPool, databaseUrl } from './app/db.mjs';
 import {
@@ -20,6 +20,7 @@ import {
 } from './app/sesiones.mjs';
 import { openRecords, PublicError, saveEntry, slotsFor, validateEntry } from './app/registro.mjs';
 import { obtenerCasaPublica, vistaPublicaCasa } from './app/propiedades.mjs';
+import { autorizarAdministrador, exigirCuentaActiva } from './app/permisos.mjs';
 import { directivasCspAlmacenamiento } from './app/almacenamiento.mjs';
 
 function politicaCsp(r2) {
@@ -150,13 +151,34 @@ export function createApp(settings = readSettings(), {
       });
       const url = new URL(req.url,settings.origin);
       const path = url.pathname;
+      if (path === '/api/admin' || path.startsWith('/api/admin/')) {
+        await autorizarAdministrador(await usuarioDeSesion(req), { obtenerPool });
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          if (!origenPermitido(req, { requerido: true })) {
+            throw new PublicError(403, 'Confirma la operación desde el panel administrativo.');
+          }
+          const token = tokenSesionDeSolicitud(req);
+          if (!token || !csrfValido(req, token)) {
+            throw new PublicError(403, 'Falta o no coincide el token CSRF.');
+          }
+        }
+        throw new PublicError(404, 'Página no encontrada.');
+      }
+      if (path === '/admin' || path.startsWith('/admin/')) {
+        const admin = await autorizarAdministrador(await usuarioDeSesion(req), { obtenerPool });
+        if (path !== '/admin' || (req.method !== 'GET' && req.method !== 'HEAD')) {
+          throw new PublicError(404, 'Página no encontrada.');
+        }
+        const documento = adminPage({...settings, usuario: admin});
+        res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
+        return res.end(req.method === 'HEAD' ? undefined : documento);
+      }
       if (req.method === 'GET' || req.method === 'HEAD') {
         if (path === '/') { res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-cache'}); return res.end(req.method === 'HEAD' ? undefined : html); }
         if (path === '/registro') { res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-cache'}); return res.end(req.method === 'HEAD' ? undefined : htmlRegistro); }
         if (path === '/ingresar') { res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-cache'}); return res.end(req.method === 'HEAD' ? undefined : htmlIngresar); }
         if (path === '/panel') {
-          const usuario = await usuarioDeSesion(req);
-          if (!usuario) throw new PublicError(401, 'Inicia sesión para continuar.');
+          const usuario = await exigirCuentaActiva(await usuarioDeSesion(req), { obtenerPool });
           const documento = panelPage({...settings, usuario});
           res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
           return res.end(req.method === 'HEAD' ? undefined : documento);
