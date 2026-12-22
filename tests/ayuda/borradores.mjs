@@ -174,4 +174,4 @@ function editarBorrador(entorno, sesion, casaId, datos, { headers = {} } = {}) {
   return entorno.json('/api/casas/' + casaId, 'PATCH', datos, { headers: cabeceras });
 }
 
-export { ORIGEN, sinBase, conEntorno, crearCuenta, abrirSesion, cerrarSesion, insertarResponsable, publicar, leerBorrador, editarBorrador, crearServidor };
+export { peticion, ORIGEN, sinBase, conEntorno, crearCuenta, abrirSesion, cerrarSesion, insertarResponsable, publicar, leerBorrador, editarBorrador, crearServidor };

@@ -1,6 +1,7 @@
+import { paginaCatalogo } from './app/catalogo.mjs';
 import { limitesMedios, metricasMedios } from './app/consumo-medios.mjs';
 import { Readable } from 'node:stream';
-import { leerGaleria, leerMiniatura, leerMiniaturaRevision, ordenarGaleria, procesarFoto } from './app/fotos.mjs';
+import { descargar, leerGaleria, leerMiniatura, leerMiniaturaRevision, ordenarGaleria, procesarFoto } from './app/fotos.mjs';
 import { iniciarMedio, operarMedio, listarVideos, consultarVistaVideo } from './app/medios.mjs';
 import { atenderReporte, colaModeracion, decidirRevision, leerRevision, registrarReporte } from './app/moderacion.mjs';
 import { datosPrevia, enviarRevision } from './app/envios.mjs';
@@ -27,7 +28,7 @@ import {
 } from './app/sesiones.mjs';
 import { openRecords, PublicError, saveEntry, slotsFor, validateEntry } from './app/registro.mjs';
 import {
-  obtenerCasaPublica, vistaPublicaCasa, crearCasa,
+  listarCatalogo, clavePortadaPublica, obtenerCasaPublica, vistaPublicaCasa, crearCasa,
   obtenerBorradorCasa, guardarBorradorCasa, listarMisPropiedades,
   crearBorradorSucesor, cambiarDisponibilidad, registrarContactoCasa
 } from './app/propiedades.mjs';
@@ -304,6 +305,28 @@ export function createApp(settings = readSettings(), {
         }
       }
       if (req.method === 'GET' || req.method === 'HEAD') {
+        if (path === '/api/casas' || (path === '/' && !house.demostracion)) {
+          let resultado, error;
+          try {
+            resultado = await listarCatalogo(obtenerPool(), url.searchParams);
+          } catch (causa) {
+            error = causa instanceof PublicError ? causa : new PublicError(503, 'No se pudo cargar el catálogo.');
+          }
+          if (path === '/api/casas') {
+            if (error) throw error;
+            return json(res, 200, resultado);
+          }
+          res.writeHead(error?.status ?? 200, { ...privateHeaders, 'Content-Type': 'text/html; charset=utf-8' });
+          return res.end(req.method === 'HEAD' ? undefined : paginaCatalogo(resultado, error?.message));
+        }
+        const portada = /^\/api\/casas\/([^/]+)\/portada\/([^/]+)$/.exec(path);
+        if (portada) {
+          const clave = await clavePortadaPublica(obtenerPool(), portada[1], portada[2]);
+          if (!almacen) throw new PublicError(503, 'Las fotos no están habilitadas.');
+          const foto = await descargar(almacen, 'derivados', clave, 6 * 1024 * 1024);
+          res.writeHead(200, { ...privateHeaders, 'Content-Type': 'image/jpeg', 'Content-Length': foto.length });
+          return res.end(req.method === 'HEAD' ? undefined : foto);
+        }
         if (path === '/') { res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-cache'}); return res.end(req.method === 'HEAD' ? undefined : html); }
         if (path === '/registro') { res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-cache'}); return res.end(req.method === 'HEAD' ? undefined : htmlRegistro); }
         if (path === '/ingresar') { res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-cache'}); return res.end(req.method === 'HEAD' ? undefined : htmlIngresar); }

@@ -90,6 +90,21 @@ function resolverArgumentos(primero, segundo) {
   throw new TypeError('Uso: obtenerCasaPublica(casaId) u obtenerCasaPublica(db, casaId).');
 }
 
+const anunciosVisibles = `
+      FROM anuncios an
+      JOIN casas ca ON ca.id = an.casa_id AND ca.cuenta_id = an.cuenta_id
+      JOIN cuentas cu ON cu.id = an.cuenta_id
+      JOIN versiones_anuncio ve
+        ON ve.id = an.version_aprobada_id
+       AND ve.casa_id = an.casa_id
+       AND ve.cuenta_id = an.cuenta_id
+      WHERE cu.estado = 'activa'
+        AND an.disponible = true
+        AND an.situacion = 'activa'
+        AND ve.estado = 'aprobada'
+        AND ve.responsable_id IS NOT NULL
+`;
+
 export async function obtenerCasaPublica(primero, segundo) {
   const { db, casaId, propio } = resolverArgumentos(primero, segundo);
   try {
@@ -112,19 +127,7 @@ export async function obtenerCasaPublica(primero, segundo) {
              ve.parqueos,
              ve.area_terreno_m2::text AS "areaTerreno",
              ve.area_construccion_m2::text AS "areaConstruccion"
-      FROM anuncios an
-      JOIN casas ca ON ca.id = an.casa_id AND ca.cuenta_id = an.cuenta_id
-      JOIN cuentas cu ON cu.id = an.cuenta_id
-      JOIN versiones_anuncio ve
-        ON ve.id = an.version_aprobada_id
-       AND ve.casa_id = an.casa_id
-       AND ve.cuenta_id = an.cuenta_id
-      WHERE an.casa_id = $1::uuid
-        AND cu.estado = 'activa'
-        AND an.disponible = true
-        AND an.situacion = 'activa'
-        AND ve.estado = 'aprobada'
-        AND ve.responsable_id IS NOT NULL
+      ${anunciosVisibles} AND an.casa_id = $1::uuid
     `, [casaId]);
     if (rows.length !== 1) throw new PublicError(404, 'Casa no encontrada.');
     const fila = rows[0];
@@ -789,4 +792,70 @@ export async function registrarContactoCasa(q, casaId, input, ahora) {
     [entrada.solicitud, casaId]);
   if (previa?.huella !== huella) throw new PublicError(409, 'La solicitud cambió. Inicia otra.');
   return { referencia: previa.referencia, repetida: true };
+}
+
+// La galería puede reutilizar fotos de otra versión de la misma casa.
+// Para video se exige el trabajo listo y enviado en la versión publicada.
+const mediosCatalogo = `
+  FROM (
+    SELECT ca.id AS "casaId", ve.id AS "versionId", an.alias,
+      ve.titulo, ve.departamento, ve.municipio, ve.zona, ve.operacion,
+      ve.importe_centavos AS "importeCentavos", ve.aprobada_en,
+      ve.dormitorios, ve.banos, an.cuenta_id,
+      EXISTS (SELECT 1 FROM decisiones_revision d
+              WHERE d.version_id = ve.id AND d.decision = 'aprobar') AS "textoRevisado"
+    ${anunciosVisibles}
+      AND NOT starts_with(current_schema(), 'muestra_')
+      AND NOT EXISTS (SELECT 1 FROM solicitudes_revision s WHERE s.version_id = ve.id
+                      AND s.condiciones->>'medioMuestra' IS NOT NULL)
+  ) c
+  LEFT JOIN LATERAL (
+    SELECT f.variantes
+    FROM galeria_fotos g JOIN fotos_procesadas f ON f.medio_id = g.medio_id
+    JOIN medios m ON m.id = g.medio_id AND m.version_id = f.version_id
+    WHERE g.version_id = c."versionId" AND g.portada
+      AND m.casa_id = c."casaId" AND m.cuenta_id = c.cuenta_id
+      AND m.estado = 'cargado' AND m.tipo = 'foto' AND m.limpiado_en IS NULL
+  ) foto ON true
+  LEFT JOIN LATERAL (
+    SELECT t.resultado->'salidas' AS salidas
+    FROM medios m JOIN trabajos_medios t ON t.medio_id = m.id AND t.version_id = m.version_id
+    JOIN solicitudes_revision s ON s.version_id = m.version_id
+    WHERE m.version_id = c."versionId" AND m.casa_id = c."casaId" AND m.cuenta_id = c.cuenta_id
+      AND m.tipo IN ('video','video360') AND m.estado = 'cargado' AND m.limpiado_en IS NULL
+      AND s.condiciones->'videos' @> jsonb_build_array(jsonb_build_object('id', m.id, 'estado', 'listo'))
+      AND t.estado = 'listo' AND t.resultado#>>'{salidas,guiado,clave}' IS NOT NULL
+    ORDER BY m.creado_en, m.id LIMIT 1
+  ) video ON true`;
+
+const clavePortada = "COALESCE(foto.variantes#>>'{miniatura,clave}', video.salidas#>>'{portada,clave}')";
+
+export async function listarCatalogo(db, parametros) {
+  const limite = 12;
+  const valor = parametros.get('pagina') ?? '1';
+  const pagina = Number(valor);
+  if (!/^[1-9]\d*$/.test(valor) || !Number.isSafeInteger(pagina * limite) || parametros.getAll('pagina').length > 1) {
+    throw new PublicError(400, 'Indica una página válida.');
+  }
+  const { rows } = await db.query(`
+    SELECT c.*, ${clavePortada} IS NOT NULL AS portada,
+      CASE WHEN video.salidas IS NULL THEN 'fotos' ELSE 'video' END AS recorrido
+    ${mediosCatalogo}
+    ORDER BY c.aprobada_en DESC NULLS LAST, c."casaId" DESC
+    LIMIT $1 OFFSET $2`, [limite + 1, (pagina - 1) * limite]);
+  const casas = rows.slice(0, limite).map(fila => {
+    const { casaId, versionId, alias, titulo, departamento, municipio, zona } = vistaPublicaCasa(fila);
+    return { casaId, versionId, alias, titulo, departamento, municipio, zona,
+      operacion: fila.operacion, importeCentavos: fila.importeCentavos === null ? null : Number(fila.importeCentavos),
+      recorrido: fila.recorrido, portada: fila.portada ? `/api/casas/${casaId}/portada/${versionId}` : null };
+  });
+  return { pagina, siguiente: rows.length > limite, casas };
+}
+
+export async function clavePortadaPublica(db, casaId, versionId) {
+  if (!patronUuid.test(casaId) || !patronUuid.test(versionId)) throw new PublicError(404, 'Portada no encontrada.');
+  const { rows } = await db.query(`SELECT ${clavePortada} AS clave ${mediosCatalogo}
+    WHERE c."casaId" = $1 AND c."versionId" = $2`, [casaId, versionId]);
+  if (!rows[0]?.clave) throw new PublicError(404, 'Portada no encontrada.');
+  return rows[0].clave;
 }

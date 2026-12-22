@@ -23,3 +23,19 @@ header{background:var(--cream)}.top{display:flex;align-items:center;justify-cont
 #previa-descripcion{white-space:pre-line;overflow-wrap:anywhere}
 #publicar-msg:not(:empty){margin-top:12px;overflow-wrap:anywhere}
 @media(max-width:720px){.panel{grid-template-columns:1fr;gap:22px}.panel-cards{gap:14px}.grupo{padding:12px 12px 2px}}
+
+.portal { border-top: 1px solid var(--line); padding-block: clamp(24px,4vw,54px); overflow-wrap: anywhere }
+.portal h1 { max-width: none; font-size: clamp(2.4rem,5vw,4rem); margin: 0 0 32px }
+.catalogo { display: grid; grid-template-columns: repeat(auto-fill,minmax(min(100%,300px),1fr)); gap: 28px 22px }
+.inmueble { display: flex; flex-direction: column; height: 100%; text-decoration: none; background: var(--white); border: 1px solid var(--line); border-radius: 16px; overflow: hidden }
+.inmueble:hover { border-color: var(--leaf) }
+.imagen-casa { display: grid; place-items: center; position: relative; aspect-ratio: 4/3; background: var(--soft) }
+.imagen-casa img { position: absolute; width: 100%; height: 100%; object-fit: cover }
+.imagen-casa span { position: absolute; top: 14px; left: 14px; background: var(--leaf); color: white; padding: 5px 13px; border-radius: 20px; font-size: .82rem }
+.resumen-casa { padding: 18px; display: flex; flex-direction: column; flex: 1; gap: 9px }
+.resumen-casa strong { font-size: 1.15rem; color: var(--leaf) }
+.resumen-casa h2 { font-size: 1.6rem; margin-bottom: 4px }
+.resumen-casa p { color: var(--muted); font-size: .9rem; margin-bottom: 8px }
+.resumen-casa div { margin-top: auto; display: flex; justify-content: space-between; border-top: 1px solid var(--line); padding-top: 12px; font-size: .9rem }
+.paginas { margin-block: 26px; justify-content: center }
+.paginas a:first-child { display: inline-block }

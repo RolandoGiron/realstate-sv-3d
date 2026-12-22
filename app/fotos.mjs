@@ -30,7 +30,7 @@ export async function optimizarFoto(bytes) {
   }
 }
 
-async function descargar(almacen, tipo, clave, limite) {
+export async function descargar(almacen, tipo, clave, limite) {
   const { url } = await almacen.crearLecturaTemporal({ tipo, clave, ttlSegundos: 30 });
   const respuesta = await fetch(url, { signal: AbortSignal.timeout(15000), redirect: 'error' }).catch(() => null);
   if (!respuesta?.ok || !respuesta.body) throw new PublicError(502, 'No se pudo leer la imagen almacenada.');
