@@ -5,18 +5,19 @@ import { pathToFileURL } from 'node:url';
 import { isIP } from 'node:net';
 import { createHash } from 'node:crypto';
 import { readSettings, root } from './app/config.mjs';
-import { page, registroPage, ingresarPage, verificacionPage, recuperacionPage, panelPage, adminPage } from './app/pagina.mjs';
+import { page, registroPage, ingresarPage, verificacionPage, recuperacionPage, panelPage, adminPage, misPropiedadesPage } from './app/pagina.mjs';
 import { crearAdaptadorCorreo, crearTransporteSmtp, crearTransporteArchivo } from './app/correo.mjs';
 import { createPool, databaseUrl } from './app/db.mjs';
 import {
   normalizarCorreo, esCorreoValido, registrarCuenta,
   solicitarVerificacion, confirmarVerificacion,
   solicitarRecuperacion, confirmarRecuperacion,
+  obtenerPerfil, guardarPerfil,
   RESPUESTA_REGISTRO, RESPUESTA_VERIFICACION, RESPUESTA_RECUPERACION
 } from './app/cuentas.mjs';
 import {
   iniciarSesion, usuarioDeSesion, revocarSesion, tokenSesionDeSolicitud,
-  csrfValido, cookieSesion, cookieSesionExpirada
+  tokenCsrfDeSolicitud, csrfValido, cookieSesion, cookieSesionExpirada
 } from './app/sesiones.mjs';
 import { openRecords, PublicError, saveEntry, slotsFor, validateEntry } from './app/registro.mjs';
 import { obtenerCasaPublica, vistaPublicaCasa } from './app/propiedades.mjs';
@@ -41,7 +42,7 @@ function politicaCsp(r2) {
   ].join('; ');
 }
 
-const staticNames = new Map(['casa.css','casa.js','visor.js','registro.js','cuenta.js','sesion.js'].map(f => ['/' + f, join(root,'public',f)]));
+const staticNames = new Map(['casa.css','casa.js','visor.js','registro.js','cuenta.js','sesion.js','perfil.js'].map(f => ['/' + f, join(root,'public',f)]));
 const mime = {'.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.png':'image/png'};
 const privateHeaders = {'Cache-Control':'no-store'};
 function json(res,status,data) {
@@ -183,6 +184,16 @@ export function createApp(settings = readSettings(), {
           res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
           return res.end(req.method === 'HEAD' ? undefined : documento);
         }
+        // T-014: panel del anunciante. La cuenta y su perfil salen siempre de la sesión.
+        if (path === '/mis-propiedades' || path === '/api/perfil') {
+          const usuario = await usuarioDeSesion(req);
+          const cuenta = await exigirCuentaActiva(usuario, { obtenerPool });
+          const perfil = await obtenerPerfil(obtenerPool(), cuenta.cuentaId);
+          if (path === '/api/perfil') return json(res, 200, { perfil, csrfToken: tokenCsrfDeSolicitud(req) });
+          const documento = misPropiedadesPage({...settings, usuario, perfil});
+          res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
+          return res.end(req.method === 'HEAD' ? undefined : documento);
+        }
         if (path === '/verificar' || path === '/recuperar') {
           const token = url.searchParams.get('token') || '';
           const documento = path === '/verificar'
@@ -221,6 +232,24 @@ export function createApp(settings = readSettings(), {
         if (!revocada) throw new PublicError(401, 'La sesión ya no está activa.');
         res.setHeader('Set-Cookie', cookieSesionExpirada());
         return json(res, 200, { mensaje: 'Sesión cerrada.' });
+      }
+      // T-014: escritura autenticada del perfil. Exige origen, sesión y token CSRF; la
+      // cuenta se revalida y bloquea dentro de la transacción antes de escribir.
+      if (req.method === 'PATCH' && path === '/api/perfil') {
+        if (!origenPermitido(req, { requerido: true })) {
+          throw new PublicError(403, 'Abre el formulario de perfil desde esta página.');
+        }
+        const token = tokenSesionDeSolicitud(req);
+        const usuario = await usuarioDeSesion(req);
+        if (!usuario || !token) throw new PublicError(401, 'Inicia sesión para continuar.');
+        if (!csrfValido(req, token)) throw new PublicError(403, 'Falta o no coincide el token CSRF.');
+        const input = await body(req);
+        const ahora = clock();
+        const perfil = await obtenerPool().transaction(async q => {
+          const cuenta = await exigirCuentaActiva(usuario, { consulta: q, bloquear: true });
+          return guardarPerfil(q, cuenta.cuentaId, input, { ahora });
+        });
+        return json(res, 200, { perfil, mensaje: 'Perfil guardado.' });
       }
       const postRoutes = ['/api/solicitudes','/api/registro','/api/sesiones','/api/verificacion/solicitar','/api/verificacion/confirmar','/api/recuperacion/solicitar','/api/recuperacion/confirmar'];
       if (req.method !== 'POST' || !postRoutes.includes(path)) throw new PublicError(404,'Página no encontrada.');
@@ -301,7 +330,12 @@ export function createApp(settings = readSettings(), {
       if (res.headersSent) return res.end();
       if (!(err instanceof PublicError)) console.error('Error de servicio:',err.code || err.name);
       if (err.status === 429) res.setHeader('Retry-After','900');
-      json(res,err instanceof PublicError ? err.status : 500,{error:err instanceof PublicError ? err.message : 'No se pudo completar la solicitud. Intenta de nuevo.'});
+      const publico = err instanceof PublicError;
+      const cuerpo = {error: publico ? err.message : 'No se pudo completar la solicitud. Intenta de nuevo.'};
+      // Un rechazo de perfil conserva los valores válidos y asocia cada mensaje a su campo.
+      if (publico && err.campos) cuerpo.campos = err.campos;
+      if (publico && err.valores) cuerpo.valores = err.valores;
+      json(res,publico ? err.status : 500,cuerpo);
     }
   });
   server.headersTimeout = 15000;

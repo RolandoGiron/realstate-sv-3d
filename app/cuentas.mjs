@@ -1,5 +1,6 @@
 import { argon2, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { PublicError } from './registro.mjs';
+import { PERFILES_ANUNCIANTE } from './permisos.mjs';
 
 // Registro gratuito de anunciantes. La contraseña nunca se guarda en claro: se codifica
 // como cadena PHC Argon2id con una sal aleatoria de 16 bytes por intento de alta.
@@ -345,4 +346,231 @@ export async function confirmarRecuperacion(pool, { token, contrasena: entrada, 
     if (!cuenta) throw new PublicError(400, ENLACE_INVALIDO);
     return { cuentaId: cuenta.id, versionSesiones: cuenta.version_sesiones };
   });
+}
+
+// T-014: perfil del anunciante. La cuenta se resuelve siempre desde la sesión; el cuerpo
+// de la petición solo aporta valores de campos, nunca la cuenta, el rol ni los permisos.
+// Los campos públicos (tipo, nombre visible y descripción pública) se separan de los datos
+// privados de contacto (correo y móvil) para que ninguna proyección pública los mezcle.
+
+export const TIPOS_PERFIL = PERFILES_ANUNCIANTE;
+export const CAMPOS_PERFIL_PUBLICOS = Object.freeze(['tipo', 'nombreVisible', 'descripcionPublica']);
+export const CAMPOS_PERFIL_PRIVADOS = Object.freeze(['contactoCorreo', 'contactoMovil']);
+export const CAMPOS_PERFIL = Object.freeze([...CAMPOS_PERFIL_PUBLICOS, ...CAMPOS_PERFIL_PRIVADOS]);
+
+export const MENSAJES_PERFIL = Object.freeze({
+  tipo: 'Elige un perfil entre propietario, corredor e inmobiliaria.',
+  nombreVisible: 'Escribe un nombre visible de entre 2 y 80 caracteres.',
+  descripcionPublica: 'La descripción pública admite hasta 500 caracteres.',
+  contactoCorreo: 'Escribe un correo de contacto válido.',
+  contactoMovil: 'Escribe tu móvil con código de país, por ejemplo +503 seguido de ocho dígitos.'
+});
+
+const LONGITUD_NOMBRE_VISIBLE = Object.freeze({ min: 2, max: 80 });
+const LONGITUD_DESCRIPCION_PUBLICA = 500;
+const patronMovil = /^\+[1-9]\d{7,14}$/;
+const patronUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Un texto de perfil no admite caracteres de control ni ángulos: se muestra en HTML.
+const patronTextoInvalido = /[\u0000-\u001f<>]/;
+
+export class ErrorPerfil extends PublicError {
+  constructor(campos, valores) {
+    super(422, 'Revisa los datos del perfil.');
+    this.name = 'ErrorPerfil';
+    this.campos = campos;
+    this.valores = valores;
+  }
+}
+
+function compactar(valor) {
+  return typeof valor === 'string' ? valor.trim().replace(/\s+/g, ' ') : '';
+}
+
+function leerCampo(input, campo) {
+  if (!Object.hasOwn(input, campo)) return { presente: false };
+  const valor = input[campo];
+  // Un valor ausente en JSON no existe; null sí vacía el campo de forma explícita.
+  return valor === undefined ? { presente: false } : { presente: true, valor };
+}
+
+function validarTipo(valor) {
+  if (valor === null) return { valor: null };
+  if (typeof valor !== 'string') return { error: MENSAJES_PERFIL.tipo };
+  const normalizado = valor.trim().toLowerCase();
+  return TIPOS_PERFIL.includes(normalizado) ? { valor: normalizado } : { error: MENSAJES_PERFIL.tipo };
+}
+
+function validarNombreVisible(valor) {
+  if (valor === null) return { valor: null };
+  if (typeof valor !== 'string') return { error: MENSAJES_PERFIL.nombreVisible };
+  const texto = compactar(valor);
+  const longitud = [...texto].length;
+  if (longitud < LONGITUD_NOMBRE_VISIBLE.min || longitud > LONGITUD_NOMBRE_VISIBLE.max
+    || patronTextoInvalido.test(texto)) {
+    return { error: MENSAJES_PERFIL.nombreVisible };
+  }
+  return { valor: texto };
+}
+
+function validarDescripcionPublica(valor) {
+  if (valor === null) return { valor: null };
+  if (typeof valor !== 'string') return { error: MENSAJES_PERFIL.descripcionPublica };
+  const texto = compactar(valor);
+  if ([...texto].length > LONGITUD_DESCRIPCION_PUBLICA || patronTextoInvalido.test(texto)) {
+    return { error: MENSAJES_PERFIL.descripcionPublica };
+  }
+  return { valor: texto || null };
+}
+
+function validarContactoCorreo(valor) {
+  if (valor === null) return { valor: null };
+  if (typeof valor !== 'string') return { error: MENSAJES_PERFIL.contactoCorreo };
+  const correo = normalizarCorreo(valor);
+  if (!correo) return { valor: null };
+  return esCorreoValido(correo) ? { valor: correo } : { error: MENSAJES_PERFIL.contactoCorreo };
+}
+
+function validarContactoMovil(valor) {
+  if (valor === null) return { valor: null };
+  if (typeof valor !== 'string') return { error: MENSAJES_PERFIL.contactoMovil };
+  const entrada = compactar(valor);
+  if (!entrada) return { valor: null };
+  if (entrada.length > 36) return { error: MENSAJES_PERFIL.contactoMovil };
+  let movil = entrada.replace(/[() .-]/g, '');
+  if (/^[267]\d{7}$/.test(movil)) movil = '+503' + movil;
+  return patronMovil.test(movil) ? { valor: movil } : { error: MENSAJES_PERFIL.contactoMovil };
+}
+
+const VALIDADORES_PERFIL = Object.freeze({
+  tipo: validarTipo,
+  nombreVisible: validarNombreVisible,
+  descripcionPublica: validarDescripcionPublica,
+  contactoCorreo: validarContactoCorreo,
+  contactoMovil: validarContactoMovil
+});
+
+// Valida una actualización parcial sobre los valores vigentes. Devuelve los valores
+// resultantes y un mensaje por campo; un campo con error conserva su valor vigente.
+// Los campos que no pertenecen al perfil (rol, permisos, cuenta, correo de la cuenta)
+// se ignoran: el servidor nunca los escribe desde esta ruta.
+export function validarPerfil(input, actual = {}) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new PublicError(422, 'Revisa los datos del perfil.');
+  }
+  const campos = {};
+  const valores = {};
+  for (const campo of CAMPOS_PERFIL) {
+    valores[campo] = actual[campo] ?? null;
+    const leido = leerCampo(input, campo);
+    if (!leido.presente) continue;
+    const resultado = VALIDADORES_PERFIL[campo](leido.valor);
+    if (resultado.error) campos[campo] = resultado.error;
+    else valores[campo] = resultado.valor;
+  }
+  // El tipo y el nombre visible se guardan juntos, también en la restricción de la base.
+  if (!campos.tipo && !campos.nombreVisible
+    && (valores.tipo !== null) !== (valores.nombreVisible !== null)) {
+    campos[valores.tipo !== null ? 'nombreVisible' : 'tipo'] = MENSAJES_PERFIL[
+      valores.tipo !== null ? 'nombreVisible' : 'tipo'
+    ];
+  }
+  return { valores, campos };
+}
+
+async function ejecutar(consulta, text, params = []) {
+  if (typeof consulta === 'function') return consulta(text, params);
+  return consulta.query(text, params);
+}
+
+const COLUMNA_PERFIL = `
+  id::text AS "cuentaId",
+  correo,
+  correo_verificado_en IS NOT NULL AS "correoVerificado",
+  estado,
+  perfil_tipo,
+  nombre_visible,
+  descripcion_publica,
+  contacto_correo,
+  contacto_movil,
+  perfil_actualizado_en`;
+
+function proyectarPerfil(fila) {
+  return {
+    cuentaId: fila.cuentaId,
+    correo: fila.correo,
+    correoVerificado: Boolean(fila.correoVerificado),
+    verificacionPendiente: !fila.correoVerificado,
+    publico: {
+      tipo: fila.perfil_tipo ?? null,
+      nombreVisible: fila.nombre_visible ?? null,
+      descripcionPublica: fila.descripcion_publica ?? null
+    },
+    privado: {
+      contactoCorreo: fila.contacto_correo ?? null,
+      contactoMovil: fila.contacto_movil ?? null
+    },
+    completo: Boolean(fila.perfil_tipo && fila.nombre_visible),
+    actualizadoEn: fila.perfil_actualizado_en ?? null
+  };
+}
+
+// Proyección pública del perfil: solo los campos que pueden aparecer en un anuncio.
+export function perfilPublico(perfil) {
+  const publico = perfil?.publico ?? {};
+  return {
+    tipo: publico.tipo ?? null,
+    nombreVisible: publico.nombreVisible ?? null,
+    descripcionPublica: publico.descripcionPublica ?? null
+  };
+}
+
+async function leerFilaPerfil(consulta, cuentaId) {
+  if (typeof cuentaId !== 'string' || !patronUuid.test(cuentaId)) {
+    throw new PublicError(401, 'Inicia sesión para continuar.');
+  }
+  const { rows } = await ejecutar(consulta, `SELECT ${COLUMNA_PERFIL} FROM cuentas WHERE id = $1::uuid`, [cuentaId]);
+  if (rows.length !== 1) throw new PublicError(401, 'Inicia sesión para continuar.');
+  if (rows[0].estado !== 'activa') throw new PublicError(403, 'La cuenta no está activa.');
+  return rows[0];
+}
+
+export async function obtenerPerfil(consulta, cuentaId) {
+  return proyectarPerfil(await leerFilaPerfil(consulta, cuentaId));
+}
+
+// Guarda una actualización parcial del perfil de la cuenta indicada. La validación ocurre
+// antes de escribir; ante un error no se modifica ningún campo y se devuelven los valores
+// válidos junto con el mensaje de cada campo con problema.
+export async function guardarPerfil(consulta, cuentaId, input, { ahora = new Date() } = {}) {
+  const momento = fechaValida(ahora);
+  const fila = await leerFilaPerfil(consulta, cuentaId);
+  const { valores, campos } = validarPerfil(input, {
+    tipo: fila.perfil_tipo,
+    nombreVisible: fila.nombre_visible,
+    descripcionPublica: fila.descripcion_publica,
+    contactoCorreo: fila.contacto_correo,
+    contactoMovil: fila.contacto_movil
+  });
+  if (Object.keys(campos).length) throw new ErrorPerfil(campos, valores);
+  const { rows } = await ejecutar(consulta, `
+    UPDATE cuentas
+    SET perfil_tipo = $2,
+        nombre_visible = $3,
+        descripcion_publica = $4,
+        contacto_correo = $5,
+        contacto_movil = $6,
+        perfil_actualizado_en = $7
+    WHERE id = $1::uuid
+    RETURNING ${COLUMNA_PERFIL}
+  `, [
+    fila.cuentaId,
+    valores.tipo,
+    valores.nombreVisible,
+    valores.descripcionPublica,
+    valores.contactoCorreo,
+    valores.contactoMovil,
+    momento
+  ]);
+  if (rows.length !== 1) throw new PublicError(401, 'Inicia sesión para continuar.');
+  return proyectarPerfil(rows[0]);
 }

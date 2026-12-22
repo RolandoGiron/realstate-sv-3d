@@ -105,6 +105,81 @@ export function adminPage({house, origin, usuario}) {
 </body></html>`;
 }
 
+const ETIQUETA_PERFIL = { propietario: 'Propietario', corredor: 'Corredor', inmobiliaria: 'Inmobiliaria' };
+
+function campoPerfil({ id, etiqueta, ayuda, control, valor = '', tipo = 'text', atributos = '' }) {
+  return `<label class="field" for="perfil-${id}">${esc(etiqueta)}
+${control === 'area'
+    ? `<textarea id="perfil-${id}" name="${id}" rows="3" maxlength="500" aria-describedby="perfil-error-${id}"${atributos}>${esc(valor)}</textarea>`
+    : control === 'select'
+      ? `<select id="perfil-${id}" name="${id}" aria-describedby="perfil-error-${id}"${atributos}>${valor}</select>`
+      : `<input id="perfil-${id}" name="${id}" type="${tipo}" value="${esc(valor)}" aria-describedby="perfil-error-${id}"${atributos}>`}
+${ayuda ? `<span class="fine">${esc(ayuda)}</span>` : ''}</label>
+<p class="field-error" id="perfil-error-${id}" role="status"></p>`;
+}
+
+// Panel privado del anunciante. La cuenta y su perfil llegan resueltos desde la sesión:
+// la vista no recibe identificadores de cuenta ni tokens. El listado de casas se reserva
+// para T-019 y aquí solo se anuncia su espacio.
+export function misPropiedadesPage({house, origin, usuario, perfil}) {
+  const preview = house.demostracion ? 'Demostración · ' : '';
+  const publico = perfil?.publico ?? {};
+  const privado = perfil?.privado ?? {};
+  const verificado = Boolean(perfil?.correoVerificado);
+  const opciones = ['<option value="">Selecciona un perfil</option>']
+    .concat(Object.entries(ETIQUETA_PERFIL).map(([valor, etiqueta]) =>
+      `<option value="${valor}"${publico.tipo === valor ? ' selected' : ''}>${etiqueta}</option>`))
+    .join('');
+  const verificacion = verificado
+    ? '<p>Tu correo electrónico está verificado.</p>'
+    : `<p id="verificacion-pendiente">Tu correo electrónico aún no está verificado. Revisa tu bandeja o pide otro enlace.</p>
+<form id="verificacion-reenvio" method="post" action="/api/verificacion/solicitar" data-api="/api/verificacion/solicitar">
+<input type="hidden" name="correo" value="${esc(perfil?.correo || '')}">
+<button class="button primary" type="submit">Enviar otro correo de verificación</button>
+<p id="verificacion-msg" role="status" aria-live="polite"></p>
+</form>`;
+  return `<!doctype html><html lang="es-SV"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${preview}Mis propiedades · Casa Abierta</title>
+<meta name="description" content="Panel privado del anunciante en Casa Abierta.">
+<meta name="robots" content="noindex,nofollow">
+<link rel="stylesheet" href="/casa.css"><script type="module" src="/perfil.js"></script></head><body>
+<a class="skip" href="#perfil">Ir a tu perfil</a>
+<header><div class="wrap top"><a class="brand" href="/"><i class="brand-mark" aria-hidden="true"></i>Casa Abierta</a>
+<nav aria-label="Navegación"><a href="/">Inicio</a><a href="/mis-propiedades" aria-current="page">Mis propiedades</a></nav></div></header>
+<main class="contact" id="mis-propiedades"><div class="wrap panel">
+<div class="contact-copy"><p class="kicker">${house.demostracion ? 'Demostración · ' : ''}Panel del anunciante</p>
+<h2>Mis propiedades</h2>
+<p>Elige tu perfil y completa los datos que usarás para publicar. Tu cuenta es la de la sesión activa (${esc(usuario?.rol || 'anunciante')}).</p>
+<p class="fine">${house.demostracion ? 'Esta es una ficha de demostración: usa datos ficticios.' : 'Puedes cambiar estos datos cuando quieras.'}</p></div>
+<div class="panel-cards">
+<section class="card" aria-labelledby="titulo-correo"><h3 id="titulo-correo">Correo de la cuenta</h3>
+<p>Correo registrado: <strong id="perfil-correo">${esc(perfil?.correo || '')}</strong></p>
+${verificacion}</section>
+<section class="card" aria-labelledby="titulo-perfil"><h3 id="titulo-perfil">Perfil del anunciante</h3>
+<form id="perfil" method="post" action="/api/perfil" data-api="/api/perfil" data-metodo="PATCH">
+<fieldset class="grupo"><legend>Datos públicos</legend>
+<p class="fine">Estos datos pueden aparecer en tus anuncios.</p>
+${campoPerfil({ id: 'nombreVisible', etiqueta: 'Nombre visible', ayuda: 'Cómo te verán las personas interesadas.', valor: publico.nombreVisible ?? '', atributos: ' minlength="2" maxlength="80" autocomplete="organization" required' })}
+${campoPerfil({ id: 'tipo', etiqueta: 'Tipo de perfil', control: 'select', valor: opciones, atributos: ' required' })}
+${campoPerfil({ id: 'descripcionPublica', etiqueta: 'Descripción pública', ayuda: 'Opcional. Hasta 500 caracteres.', control: 'area', valor: publico.descripcionPublica ?? '' })}
+</fieldset>
+<fieldset class="grupo"><legend>Datos privados de contacto</legend>
+<p class="fine">No se muestran al público: solo se usan para que te contacten sobre tus casas.</p>
+${campoPerfil({ id: 'contactoCorreo', etiqueta: 'Correo de contacto', ayuda: 'Opcional. Si lo dejas vacío se usa el correo de tu cuenta.', valor: privado.contactoCorreo ?? '', tipo: 'email', atributos: ' maxlength="254" autocomplete="email"' })}
+${campoPerfil({ id: 'contactoMovil', etiqueta: 'Móvil de contacto', ayuda: 'Opcional. Con código de país, por ejemplo +503 7000 0000.', valor: privado.contactoMovil ?? '', tipo: 'tel', atributos: ' maxlength="36" autocomplete="tel"' })}
+</fieldset>
+<button class="button primary" type="submit" id="perfil-submit">Guardar perfil</button>
+<p id="perfil-msg" role="status" aria-live="polite"></p>
+</form>
+<noscript><p>Activa JavaScript para guardar tu perfil.</p></noscript></section>
+<section class="card" aria-labelledby="titulo-casas"><h3 id="titulo-casas">Tus casas</h3>
+<p class="fine" id="mis-casas">El listado de tus propiedades se incorpora en el siguiente paso. Aquí aparecerán tus borradores y publicaciones.</p></section>
+</div>
+</div></main><footer class="wrap"><span class="brand">Casa Abierta</span><span>${esc(origin)} · Panel del anunciante</span></footer>
+</body></html>`;
+}
+
 function cuentaPage({title, kicker, heading, copy, form, origin}) {
   return `<!doctype html><html lang="es-SV"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
