@@ -1,3 +1,4 @@
+import { generarPerfilesVideo } from './perfiles-video.mjs';
 import { createWriteStream } from 'node:fs';
 import { mkdtemp, open, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -78,6 +79,12 @@ export async function procesarTurno({ pool, almacen, trabajador, reloj = () => n
     if (medio.tipo === 'video360' && diagnostico.estado !== 'rechazado') {
       for (const [nombre, buffer] of Object.entries(await previa360(archivo))) {
         salidas[nombre] = await subirSalida(almacen, buffer, 'jpg');
+      }
+    }
+    if (diagnostico.estado === 'validado') {
+      for (const [nombre, salida] of Object.entries(await generarPerfilesVideo(archivo, dir, diagnostico))) {
+        const { archivo: local, extension, ...dimensiones } = salida;
+        salidas[nombre] = { ...await subirSalida(almacen, local, extension), ...dimensiones };
       }
     }
     const estado = diagnostico.estado === 'rechazado' ? 'fallido'
