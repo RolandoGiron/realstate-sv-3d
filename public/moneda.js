@@ -40,16 +40,8 @@ export function etiquetaUnidad(operacion) {
 // lugar de redondearse, para que el importe guardado sea exactamente el escrito.
 export function analizarImporte(valor) {
   if (valor === null || valor === undefined) return { error: 'vacio' };
-  let texto;
-  if (typeof valor === 'number') {
-    if (!Number.isFinite(valor)) return { error: 'formato' };
-    texto = String(valor);
-  } else if (typeof valor === 'string') {
-    texto = valor;
-  } else {
-    return { error: 'formato' };
-  }
-  const recortado = texto.trim();
+  if (typeof valor !== 'string') return { error: 'formato' };
+  const recortado = valor.trim();
   if (!recortado) return { error: 'vacio' };
   const partes = PATRON_IMPORTE.exec(recortado);
   if (!partes) return { error: 'formato' };

@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import * as moneda from '../public/moneda.js';
 import { once } from 'node:events';
 import { Readable, Writable } from 'node:stream';
 import { tmpdir } from 'node:os';
@@ -229,14 +231,13 @@ test('sin sesión el formulario y el alta responden 401 y el importe se conviert
     assert.equal(unidadDeOperacion('trueque'), null);
     for (const [entrada, centavos] of [
       ['1250.50', 125050], ['1.05', 105], ['0.1', 10], ['185000', 18500000],
-      ['  99.99  ', 9999], ['007.5', 750], ['.5', 50], ['12.', 1200],
-      [1250.5, 125050], [0.07, 7]
+      ['  99.99  ', 9999], ['007.5', 750], ['.5', 50], ['12.', 1200]
     ]) {
       assert.deepEqual(analizarImporte(entrada), { centavos }, String(entrada));
     }
     for (const [entrada, motivo] of [
-      ['0', 'cero'], ['0.00', 'cero'], [0, 'cero'], ['-0', 'cero'],
-      ['-0.01', 'negativo'], ['-1250', 'negativo'], [-1250.5, 'negativo'],
+      ['0', 'cero'], ['0.00', 'cero'], [0, 'formato'], ['-0', 'cero'],
+      ['-0.01', 'negativo'], ['-1250', 'negativo'], [-1250.5, 'formato'], [0.07, 'formato'],
       ['1250.555', 'decimales'], ['0.001', 'decimales'], ['1.2345', 'decimales'],
       ['', 'vacio'], ['   ', 'vacio'], [null, 'vacio'], [undefined, 'vacio'],
       ['abc', 'formato'], ['1,250.50', 'formato'], ['1e3', 'formato'], ['$50', 'formato'],
@@ -298,7 +299,7 @@ test('sin sesión el formulario y el alta responden 401 y el importe se conviert
       casaId: '00000000-0000-4000-8000-000000000004',
       alias: 'alias-inyectado'
     });
-    assert.deepEqual(inyectado.campos, {});
+    assert.deepEqual(inyectado.campos, { propietario: MENSAJES_CASA.propietario });
     assert.deepEqual(Object.keys(inyectado.valores).sort(),
       ['descripcion', 'importe', 'importeCentavos', 'operacion', 'titulo', 'unidad']);
     assert.equal(inyectado.valores.unidad, 'total');
@@ -325,7 +326,9 @@ test('guarda venta y alquiler en centavos, deriva su unidad y devuelve 201 con l
     assert.equal(formulario.status, 200);
     assert.equal(formulario.headers.get('cache-control'), 'no-store');
     const html = await formulario.text();
-    assert.match(html, /id="publicar"/);
+    assert.match(html, /<form id="publicar-formulario"/);
+    const ids = [...html.matchAll(/\sid="([^"]+)"/g)].map(m => m[1]);
+    assert.equal(ids.length, new Set(ids).size);
     assert.match(html, /action="\/api\/casas"/);
     assert.match(html, /name="titulo"/);
     assert.match(html, /name="descripcion"/);
@@ -337,7 +340,44 @@ test('guarda venta y alquiler en centavos, deriva su unidad y devuelve 201 con l
     assert.equal(html.includes(sesion.token), false, 'La vista no debe incluir el identificador de sesión.');
     assert.match(html, new RegExp('data-csrf="' + sesion.csrf + '"'));
 
-    const venta = await publicar(entorno, sesion, VENTA);
+    // Ejecuta el script servido con los identificadores del HTML y la API real de ensayo.
+    const elementos = new Map(ids.map(id => [id, { textContent: '' }]));
+    const datos = Object.fromEntries(CAMPOS_CASA.map(nombre => [nombre, {
+      value: nombre === 'importe' ? '1.999' : ALQUILER[nombre],
+      setAttribute() {}, removeAttribute() {}, focus() { enfocado = nombre; }
+    }]));
+    let enfocado;
+    const eventos = {};
+    const boton = { disabled: false };
+    Object.assign(elementos.get('publicar-formulario'), {
+      dataset: { api: '/api/casas', csrf: html.match(/data-csrf="([^"]+)"/)[1] },
+      elements: { namedItem: nombre => datos[nombre] },
+      querySelector: () => boton,
+      addEventListener: (evento, fn) => { eventos[evento] = fn; }
+    });
+    const fuente = readFileSync(new URL('../public/publicar.js', import.meta.url), 'utf8');
+    runInNewContext(fuente.replace(/import\s*\{[^}]+\}\s*from '\/moneda\.js';/, ''), {
+      ...moneda,
+      document: { getElementById: id => elementos.get(id) },
+      FormData: class { entries() { return Object.entries(datos).map(([k, v]) => [k, v.value]); } },
+      fetch: (ruta, opciones) => entorno.request(ruta, {
+        ...opciones,
+        headers: { ...Object.fromEntries(new Headers(opciones.headers)), origin: entorno.settings.origin, cookie: sesion.cookie }
+      })
+    });
+    await eventos.submit({ preventDefault() {} });
+    assert.equal(enfocado, 'importe');
+    assert.equal(datos.importe.value, '1.999');
+    assert.equal(elementos.get('publicar-error-importe').textContent, MENSAJES_CASA.importe);
+    datos.importe.value = ALQUILER.importe;
+    eventos.input();
+    assert.equal(elementos.get('previa-importe').textContent, '$1,250.75 al mes');
+
+    const descripcion = '🏠'.repeat(10000);
+    const exceso = await publicar(entorno, sesion, { ...VENTA, descripcion: descripcion + 'a' });
+    assert.equal(exceso.status, 422);
+    assert.deepEqual((await exceso.json()).campos, { descripcion: MENSAJES_CASA.descripcion });
+    const venta = await publicar(entorno, sesion, { ...VENTA, descripcion });
     assert.equal(venta.status, 201);
     const creada = await venta.json();
     assert.deepEqual(Object.keys(creada).sort(), ['casaId', 'revision', 'versionId']);
@@ -352,7 +392,7 @@ test('guarda venta y alquiler en centavos, deriva su unidad y devuelve 201 con l
     assert.equal(filaVenta.estado, 'borrador');
     assert.equal(filaVenta.titulo, VENTA.titulo);
     assert.equal(filaVenta.casaTitulo, VENTA.titulo);
-    assert.equal(filaVenta.descripcion, VENTA.descripcion);
+    assert.equal(filaVenta.descripcion, descripcion);
     assert.equal(filaVenta.operacion, 'venta');
     assert.equal(filaVenta.importeCentavos, '18500050');
     assert.equal(filaVenta.unidad, 'total');
@@ -421,6 +461,17 @@ test('rechaza cero, negativos, decimales excesivos y operación desconocida sin 
       assert.equal(cuerpo.valores.titulo, VENTA.titulo);
     }
 
+    const literal = await entorno.request('/api/casas', {
+      method: 'POST',
+      headers: {
+        origin: entorno.settings.origin, 'content-type': 'application/json',
+        cookie: sesion.cookie, 'x-csrf-token': sesion.csrf
+      },
+      body: JSON.stringify({ ...VENTA, importe: 'NUMERO' }).replace('"NUMERO"', '1.0000000000000001')
+    });
+    assert.equal(literal.status, 422);
+    assert.deepEqual((await literal.json()).campos, { importe: MENSAJES_CASA.importe });
+
     for (const operacion of ['trueque', '', 'alquiler con opción', 'VENTA2', null, 7]) {
       const respuesta = await publicar(entorno, sesion, { ...VENTA, operacion });
       assert.equal(respuesta.status, 422, String(operacion));
@@ -471,7 +522,7 @@ test('rechaza cero, negativos, decimales excesivos y operación desconocida sin 
   });
 });
 
-test('asigna la cuenta de la sesión aunque el cliente inyecte otro propietario y protege la escritura', {
+test('rechaza un propietario inyectado, asigna la cuenta de la sesión y protege la escritura', {
   skip: sinBase ? pendiente : false
 }, async t => {
   await conEntorno(async entorno => {
@@ -500,8 +551,14 @@ test('asigna la cuenta de la sesión aunque el cliente inyecte otro propietario 
       casaId: '00000000-0000-4000-8000-000000000004',
       alias: 'alias-inyectado'
     });
-    assert.equal(inyectada.status, 201);
-    const creada = await inyectada.json();
+    assert.equal(inyectada.status, 422);
+    assert.deepEqual((await inyectada.json()).campos, { propietario: MENSAJES_CASA.propietario });
+    assert.equal(await contarCasas(entorno, cuentaA.id), 0);
+    const { rows: [conteo] } = await entorno.pool.query('SELECT count(*)::int AS total FROM versiones_anuncio');
+    assert.equal(conteo.total, 0);
+    const valida = await publicar(entorno, sesionA, VENTA);
+    assert.equal(valida.status, 201);
+    const creada = await valida.json();
     assert.equal(creada.revision, 1);
     const fila = await filaVersion(entorno, creada.versionId);
     assert.equal(fila.cuentaId, cuentaA.id, 'La casa pertenece a la cuenta de la sesión.');
@@ -563,8 +620,8 @@ test('asigna la cuenta de la sesión aunque el cliente inyecte otro propietario 
 
     assert.equal(await contarCasas(entorno, cuentaA.id), 1, 'Ninguna escritura rechazada crea casas.');
 
-    t.diagnostic('T-016 aislamiento: cuenta, responsable, unidad, moneda, estado y revisión '
-      + 'inyectados se ignoraron; la casa quedó en la cuenta de la sesión con unidad total. '
+    t.diagnostic('T-016 aislamiento: el propietario inyectado se rechazó sin insertar; '
+      + 'la petición válida quedó en la cuenta de la sesión con unidad total. '
       + 'Sin CSRF, con CSRF ajeno, con origen ajeno, sin sesión, con cuenta suspendida y sin '
       + 'permiso la escritura se rechazó sin crear casas.');
   });

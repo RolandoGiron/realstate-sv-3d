@@ -49,14 +49,14 @@ function json(res,status,data) {
   res.writeHead(status, {'Content-Type':'application/json; charset=utf-8', ...privateHeaders});
   res.end(JSON.stringify(data));
 }
-async function body(req) {
+async function body(req, limiteBytes = 8192) {
   if (req.headers['content-type']?.split(';')[0] !== 'application/json') throw new PublicError(415,'Envía los datos desde el formulario.');
-  if (Number(req.headers['content-length']) > 8192) throw new PublicError(413,'Solicitud demasiado grande.');
+  if (Number(req.headers['content-length']) > limiteBytes) throw new PublicError(413,'Solicitud demasiado grande.');
   const chunks = [];
   let bytes = 0;
   for await (const chunk of req) {
     bytes += chunk.length;
-    if (bytes > 8192) throw new PublicError(413,'Solicitud demasiado grande.');
+    if (bytes > limiteBytes) throw new PublicError(413,'Solicitud demasiado grande.');
     chunks.push(chunk);
   }
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
@@ -271,7 +271,8 @@ export function createApp(settings = readSettings(), {
         const usuario = await usuarioDeSesion(req);
         if (!usuario || !token) throw new PublicError(401, 'Inicia sesión para continuar.');
         if (!csrfValido(req, token)) throw new PublicError(403, 'Falta o no coincide el token CSRF.');
-        const input = await body(req);
+        // Admite hasta 10 000 caracteres incluso con escapes JSON de pares sustitutos.
+        const input = await body(req, 128 * 1024);
         const ahora = clock();
         const creada = await obtenerPool().transaction(async q => {
           const cuenta = await exigirCuentaActiva(usuario, { consulta: q, bloquear: 'actualizar' });

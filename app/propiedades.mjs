@@ -86,8 +86,7 @@ export async function obtenerCasaPublica(primero, segundo) {
 // T-016: alta de una casa desde el formulario de publicación. El cuerpo de la petición solo
 // aporta los cuatro campos del anuncio: la cuenta sale siempre de la sesión, la unidad se
 // deriva de la operación y el importe se convierte a centavos con los dígitos del valor,
-// nunca con aritmética binaria. Cualquier otro campo enviado (cuentaId, responsableId,
-// propietario, rol, permisos, versión o revisión) se ignora.
+// nunca con aritmética binaria. La identidad del propietario no se admite en el cuerpo.
 
 export const CAMPOS_CASA = Object.freeze(['titulo', 'descripcion', 'operacion', 'importe']);
 
@@ -95,7 +94,8 @@ export const MENSAJES_CASA = Object.freeze({
   titulo: 'Escribe un título de entre 1 y 120 caracteres.',
   descripcion: 'La descripción admite hasta 10000 caracteres.',
   operacion: 'Elige una operación entre venta y alquiler.',
-  importe: 'Escribe un importe positivo en dólares con punto decimal y hasta dos decimales.'
+  importe: 'Escribe un importe positivo en dólares con punto decimal y hasta dos decimales.',
+  propietario: 'La propiedad se asigna a la cuenta de tu sesión.'
 });
 
 const LONGITUD_TITULO = Object.freeze({ min: 1, max: 120 });
@@ -142,6 +142,9 @@ export function validarCasa(input) {
   }
   const campos = {};
   const valores = {};
+  if (['propietario', 'cuentaId', 'anunciante', 'responsableId'].some(campo => Object.hasOwn(input, campo))) {
+    campos.propietario = MENSAJES_CASA.propietario;
+  }
 
   const tituloEntrada = input.titulo;
   const titulo = compactar(tituloEntrada);

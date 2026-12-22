@@ -13,7 +13,7 @@ import {
 
 const CAMPOS = ['titulo', 'descripcion', 'operacion', 'importe'];
 
-const form = document.getElementById('publicar');
+const form = document.getElementById('publicar-formulario');
 const mensaje = document.getElementById('publicar-msg');
 const boton = form?.querySelector('button[type="submit"]');
 const previaOperacion = document.getElementById('previa-operacion');

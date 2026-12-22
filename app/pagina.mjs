@@ -207,7 +207,7 @@ export function publicarPage({ house, origin, usuario, csrfToken = '' }) {
 <meta name="description" content="Formulario privado para anunciar una casa en venta o alquiler en Casa Abierta.">
 <meta name="robots" content="noindex,nofollow">
 <link rel="stylesheet" href="/casa.css"><script type="module" src="/publicar.js"></script></head><body>
-<a class="skip" href="#publicar">Ir al formulario de publicación</a>
+<a class="skip" href="#publicar-formulario">Ir al formulario de publicación</a>
 <header><div class="wrap top"><a class="brand" href="/"><i class="brand-mark" aria-hidden="true"></i>Casa Abierta</a>
 <nav aria-label="Navegación"><a href="/">Inicio</a><a href="/mis-propiedades">Mis propiedades</a><a href="/publicar" aria-current="page">Publicar</a></nav></div></header>
 <main class="contact" id="publicar"><div class="wrap panel">
@@ -220,7 +220,7 @@ export function publicarPage({ house, origin, usuario, csrfToken = '' }) {
 <p><a href="/mis-propiedades">Volver a mis propiedades</a></p></div>
 <div class="panel-cards">
 <section class="card" aria-labelledby="titulo-anuncio"><h3 id="titulo-anuncio">Datos del anuncio</h3>
-<form id="publicar" method="post" action="/api/casas" data-api="/api/casas" data-csrf="${esc(csrfToken)}">
+<form id="publicar-formulario" method="post" action="/api/casas" data-api="/api/casas" data-csrf="${esc(csrfToken)}">
 <fieldset class="modes" aria-describedby="publicar-error-operacion"><legend>¿Qué ofreces?</legend>
 ${operaciones}</fieldset>
 <p class="field-error" id="publicar-error-operacion" role="status"></p>
