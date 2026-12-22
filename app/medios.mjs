@@ -1,5 +1,6 @@
 import { PublicError } from './registro.mjs';
 import { autorizarCasa } from './permisos.mjs';
+import { encolarVideo } from './trabajos-medios.mjs';
 import { ErrorAlmacenamiento } from './almacenamiento.mjs';
 
 const MIB = 1024 * 1024;
@@ -81,6 +82,8 @@ export async function operarMedio(q, almacen, usuario, id, accion, input, ahora)
     if (input.tipo === medio.tipo) return estado(medio);
     await q('UPDATE medios SET tipo = $2, diagnostico_video = NULL, actualizado_en = $3 WHERE id = $1',
       [id, input.tipo, ahora]);
+    await q("UPDATE trabajos_medios SET estado = 'pendiente', intentos = 0, propietario = NULL, turno = NULL, vence_en = NULL, disponible_en = $2, resultado = NULL, error = NULL WHERE medio_id = $1",
+      [id, ahora]);
     return estado({ ...medio, tipo: input.tipo, diagnostico_video: null });
   }
   if (accion === 'cancelar') {
@@ -112,6 +115,7 @@ export async function operarMedio(q, almacen, usuario, id, accion, input, ahora)
     }
     if (terminado.bytes !== Number(medio.bytes)) throw new PublicError(409, 'El tamaño final no coincide con el anunciado.');
     await q("UPDATE medios SET estado = 'cargado', actualizado_en = $2 WHERE id = $1", [id, ahora]);
+    await encolarVideo(q, medio, ahora);
     return estado({ ...medio, estado: 'cargado' });
   }
 

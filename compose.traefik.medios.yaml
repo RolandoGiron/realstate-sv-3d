@@ -1,0 +1,23 @@
+# Complemento de compose.traefik.yaml y compose.traefik.postgres.yaml.
+services:
+  trabajador-medios:
+    image: "${MEDIA_IMAGE:?Define MEDIA_IMAGE con la imagen local de trabajador}"
+    pull_policy: neve
+    restart: unless-stopped
+    init: true
+    cpus: 1.0
+    mem_limit: 768m
+    stop_grace_period: 120s
+    environment:
+      SITE_ORIGIN: "https://${SITE_DOMAIN}"
+      DATABASE_URL: "postgresql://casa_app:${POSTGRES_APP_PASSWORD}@postgres:5432/${POSTGRES_DB:-casa_abierta}"
+    env_file:
+      - "${R2_WORKER_ENV:?Define R2_WORKER_ENV con la ruta del archivo privado R2}"
+    networks:
+      - default
+      - privada
+    depends_on:
+      migrar:
+        condition: service_completed_successfully
+    labels:
+      traefik.enable: "false"

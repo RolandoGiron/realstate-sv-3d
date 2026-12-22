@@ -1,4 +1,4 @@
-FROM node:24-bookworm-slim
+FROM node:24-bookworm-slim AS app
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=3000 DATA_DIR=/app/data
 WORKDIR /app
 # Las dependencias se instalan desde el archivo de bloqueo antes de copiar el código,
@@ -16,3 +16,13 @@ RUN mkdir -p /app/data /app/media/propia && chown node:node /app/data
 USER node
 EXPOSE 3000
 CMD ["node","server.mjs"]
+
+
+FROM app AS trabajador
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
+COPY --chown=node:node tools/trabajar-medios.mjs ./tools/
+USER node
+CMD ["node","tools/trabajar-medios.mjs"]
+
+FROM app AS web
