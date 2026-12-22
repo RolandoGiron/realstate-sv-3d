@@ -15,7 +15,7 @@ export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
 contenedor=''
 red=''
 limpiar() {
-  if [[ -n "$contenedor" ]]; then docker rm -f "$contenedor" >/dev/null || true; fi
+  if [[ -n "$contenedor" ]]; then docker rm -fv "$contenedor" >/dev/null || true; fi
   if [[ -n "$red" ]]; then docker network rm "$red" >/dev/null || true; fi
 }
 trap limpiar EXIT
@@ -24,6 +24,7 @@ trap 'exit 143' TERM
 
 red=$(docker network create --internal "$nombre")
 contenedor=$(docker run --detach --name "$nombre" --network "$red" \
+  --tmpfs /var/lib/postgresql:rw,nosuid,size=384m \
   --label traefik.enable=false --env POSTGRES_PASSWORD --env POSTGRES_USER=casa_ensayo \
   --env POSTGRES_DB=casa_ensayo postgres:18-alpine)
 

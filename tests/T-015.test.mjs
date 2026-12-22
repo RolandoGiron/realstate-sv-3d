@@ -544,7 +544,7 @@ test('importación del piloto antes de la migración: 006 vincula versión inici
     assert.equal(citasAntes.length, 1);
 
     const aplicada = await completar();
-    assert.deepEqual(aplicada.aplicadas, [6, 7, 8, 9, 10, 11, 12, 13, 14]);
+    assert.deepEqual(aplicada.aplicadas, [6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
     assert.deepEqual(aplicada.previas, [1, 2, 3, 4, 5]);
 
     const { rows: [anuncio] } = await db.query(
@@ -772,7 +772,7 @@ test('la importación con respaldo vacío registra la ficha importada en ambos �
     assert.equal((await db.query('SELECT count(*)::int AS n FROM consultas')).rows[0].n, 0);
 
     const aplicada = await completar();
-    assert.deepEqual(aplicada.aplicadas, [6, 7, 8, 9, 10, 11, 12, 13, 14]);
+    assert.deepEqual(aplicada.aplicadas, [6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
     const { rows: [anuncio] } = await db.query(
       'SELECT version_aprobada_id::text, disponible FROM anuncios WHERE casa_id = $1', [casa.id]
     );
@@ -856,7 +856,7 @@ test('el respaldo legado vacío requiere identificar expresamente la casa y su r
     assert.equal((await db.query('SELECT count(*)::int AS n FROM consultas')).rows[0].n, 0);
 
     const aplicada = await completar();
-    assert.deepEqual(aplicada.aplicadas, [6, 7, 8, 9, 10, 11, 12, 13, 14]);
+    assert.deepEqual(aplicada.aplicadas, [6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
     const server = createApp(readSettings({ DATA_DIR: join(directorio, 'datos') }), { cuentasPool: db });
     t.after(() => server.emit('close'));
     const request = peticion(server);

@@ -1,3 +1,4 @@
+import { leerGaleria, leerMiniatura, ordenarGaleria, procesarFoto } from './app/fotos.mjs';
 import { iniciarMedio, operarMedio } from './app/medios.mjs';
 import { atenderReporte, colaModeracion, decidirRevision, leerRevision, registrarReporte } from './app/moderacion.mjs';
 import { datosPrevia, enviarRevision } from './app/envios.mjs';
@@ -49,7 +50,7 @@ function politicaCsp(r2) {
   ].join('; ');
 }
 
-const staticNames = new Map(['casa.css','casa.js','visor.js','registro.js','cuenta.js','sesion.js','perfil.js','moneda.js','publicar.js','enviar.js','moderacion.js'].map(f => ['/' + f, join(root,'public',f)]));
+const staticNames = new Map(['casa.css','casa.js','visor.js','registro.js','cuenta.js','sesion.js','perfil.js','moneda.js','publicar.js','enviar.js','moderacion.js','galeria.js'].map(f => ['/' + f, join(root,'public',f)]));
 const mime = {'.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.png':'image/png'};
 const privateHeaders = {'Cache-Control':'no-store'};
 function json(res,status,data) {
@@ -200,6 +201,35 @@ export function createApp(settings = readSettings(), {
         res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
         return res.end(req.method === 'HEAD' ? undefined : documento);
       }
+      const rutaGaleria = /^\/api\/casas\/([^/]+)\/galeria(?:\/([^/]+))?$/.exec(path);
+      if (rutaGaleria && ['GET','PATCH','POST'].includes(req.method)) {
+        const usuario = await usuarioDeSesion(req);
+        if (!usuario) throw new PublicError(401, 'Inicia sesión para continuar.');
+        const [, casaId, medioId] = rutaGaleria;
+        if (req.method === 'GET') {
+          if (medioId) {
+            if (!almacen) throw new PublicError(503, 'Las fotos no están habilitadas.');
+            const foto = await obtenerPool().transaction(q => leerMiniatura(q, almacen, usuario, casaId, medioId));
+            res.writeHead(200, { ...privateHeaders, 'Content-Type':'image/jpeg', 'Content-Length':foto.length });
+            return res.end(foto);
+          }
+          const fotos = await obtenerPool().transaction(async q => {
+            const recurso = await autorizarCasa(usuario, casaId, 'leer', { consulta: q });
+            return leerGaleria(q, recurso.versionId, recurso.casaId);
+          });
+          return json(res, 200, { fotos });
+        }
+        if (medioId) throw new PublicError(404, 'Página no encontrada.');
+        if (!origenPermitido(req, { requerido: true }) || !csrfValido(req, tokenSesionDeSolicitud(req))) {
+          throw new PublicError(403, 'Confirma la edición desde tu página.');
+        }
+        if (!almacen) throw new PublicError(503, 'Las fotos no están habilitadas.');
+        const input = await body(req);
+        const fotos = await obtenerPool().transaction(q => req.method === 'POST'
+          ? procesarFoto(q, almacen, usuario, casaId, input)
+          : ordenarGaleria(q, usuario, casaId, input));
+        return json(res, 200, { fotos });
+      }
       const rutaMedio = /^\/api\/medios\/([^/]+)(?:\/(renovar|finalizar))?$/.exec(path);
       const inicioMedio = req.method === 'POST' && path === '/api/medios';
       const accionMedio = rutaMedio && (
@@ -256,7 +286,7 @@ export function createApp(settings = readSettings(), {
           const usuario = await usuarioDeSesion(req);
           const datos = await obtenerPool().transaction(async q => {
             const recurso = await autorizarCasa(usuario, rutaPrevia[1], 'leer', { consulta: q });
-            return datosPrevia(q, recurso);
+            return { ...await datosPrevia(q, recurso), fotos: await leerGaleria(q, recurso.versionId, recurso.casaId) };
           });
           res.writeHead(200, { ...privateHeaders, 'Content-Type': 'text/html; charset=utf-8', 'X-Robots-Tag': 'noindex' });
           return res.end(req.method === 'HEAD' ? undefined : previsualizarPage({

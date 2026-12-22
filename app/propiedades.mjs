@@ -721,6 +721,10 @@ export async function copiarVersionBorrador(q, casaId, versionId, ahora) {
     "FROM versiones_anuncio v WHERE v.id = $2 AND v.casa_id = $1 RETURNING id::text AS \"versionId\", revision",
     [casaId, versionId, ahora]
   );
+  if (version) {
+    await q('INSERT INTO galeria_fotos (version_id, medio_id, posicion, portada) SELECT $1, medio_id, posicion, portada FROM galeria_fotos WHERE version_id = $2',
+      [version.versionId, versionId]);
+  }
   return version;
 }
 

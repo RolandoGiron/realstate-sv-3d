@@ -269,7 +269,7 @@ export function publicarPage({ house, origin, usuario, csrfToken = '', borrador 
 <title>${preview}Publicar una casa · Casa Abierta</title>
 <meta name="description" content="Formulario privado para anunciar una casa en venta o alquiler en Casa Abierta.">
 <meta name="robots" content="noindex,nofollow">
-<link rel="stylesheet" href="/casa.css"><script type="module" src="/publicar.js"></script></head><body>
+<link rel="stylesheet" href="/casa.css"><script type="module" src="/publicar.js"></script><script type="module" src="/galeria.js"></script></head><body>
 <a class="skip" href="#publicar-formulario">Ir al formulario de publicación</a>
 <header><div class="wrap top"><a class="brand" href="/"><i class="brand-mark" aria-hidden="true"></i>Casa Abierta</a>
 <nav aria-label="Navegación"><a href="/">Inicio</a><a href="/mis-propiedades">Mis propiedades</a><a href="/publicar" aria-current="page">Publicar</a></nav></div></header>
@@ -309,7 +309,12 @@ ${campoPublicar({ id: 'areaConstruccionM2', etiqueta: 'Superficie de construcci�
 <button class="button primary" type="submit" id="publicar-submit">Guardar borrador</button>
 <p id="publicar-msg" role="status" aria-live="polite"></p>
 </form>
-<noscript><p>Activa JavaScript para guardar la casa.</p></noscript></section>
+<noscript><p>Activa JavaScript para guardar la casa.</p></noscript>
+${borrador ? `<section id="galeria-fotos" data-casa="${esc(borrador.casaId)}"
+  data-version="${esc(borrador.versionId)}" data-csrf="${esc(csrfToken)}">
+<h3>Fotos de la casa</h3><p>JPG, PNG o WebP. Hasta 12 MB por foto.</p>
+<label>Elegir fotos <input id="galeria-archivos" type="file" accept="image/jpeg,image/png,image/webp" multiple></label>
+<ol id="galeria-lista"></ol><p id="galeria-mensaje" role="status" aria-live="polite"></p></section>` : ''}</section>
 <section class="card" aria-labelledby="titulo-previa"><h3 id="titulo-previa">Vista previa del anuncio</h3>
 <p class="kicker" id="previa-operacion">${esc(etiquetaOperacion(inicial))}</p>
 <p class="precio" id="previa-importe">—</p>
@@ -455,7 +460,7 @@ ${house.demostracion?'<p class="demo-note">Ficha de demostración. Usa datos fic
 </body></html>`;
 }
 
-export function previsualizarPage({ borrador, responsables, medio, csrfToken }) {
+export function previsualizarPage({ borrador, responsables, medio, fotos = [], csrfToken }) {
   const id = encodeURIComponent(borrador.casaId);
   const dias = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
   const horarios = Array.from({ length: 4 }, (_, i) => `<fieldset><legend>Horario ${i + 1}</legend>
@@ -474,6 +479,8 @@ export function previsualizarPage({ borrador, responsables, medio, csrfToken }) 
     ['Terreno (m²)', borrador.areaTerrenoM2], ['Construcción (m²)', borrador.areaConstruccionM2]]
       .map(([titulo, valor]) => `<dt>${titulo}</dt><dd>${esc(valor ?? 'Pendiente')}</dd>`).join('')}</dl>
 ${medio ? `<figure><img src="${esc(medio)}" alt="Foto de muestra"><figcaption>Medio ficticio de ensayo</figcaption></figure>` : '<p>Agrega medios antes de enviar el anuncio.</p>'}
+${fotos.length ? `<section><h2>Fotos del borrador</h2><ul>${fotos.map(foto =>
+  `<li><img src="${esc(foto.url)}" alt="${esc(foto.nombre)}">${foto.portada ? ' · Portada' : ''}</li>`).join('')}</ul></section>` : ''}
 <section class="card"><h2>Enviar a revisión</h2>
 <form id="enviar-revision" method="post" action="/api/casas/${id}/enviar"
   data-version="${esc(borrador.versionId)}" data-revision="${esc(borrador.revision)}" data-csrf="${esc(csrfToken)}">
