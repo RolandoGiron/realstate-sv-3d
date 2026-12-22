@@ -520,7 +520,9 @@ test('guarda la ubicación aproximada y las características, distingue cero de 
     assert.deepEqual(Object.keys(proyectada).sort(), [...CAMPOS_PUBLICOS_CASA].sort());
     assert.equal(proyectada.departamento, 'La Libertad');
     assert.equal(proyectada.municipio, 'La Libertad Centro');
-    assert.equal(proyectada.zona, UBICACION.zona);
+    assert.equal(proyectada.zona, null);
+    assert.equal(proyectada.titulo, null);
+    assert.equal(proyectada.descripcion, null);
     assert.equal(proyectada.dormitorios, 3);
     assert.equal(proyectada.banos, 2);
     assert.equal(proyectada.parqueos, 1);
@@ -529,6 +531,22 @@ test('guarda la ubicación aproximada y las características, distingue cero de 
     for (const prohibido of ['responsableId', 'cuentaId', 'direccion', 'coordenadas', 'latitud', 'longitud',
       'estado', 'disponible', 'versionPendienteId']) {
       assert.equal(prohibido in proyectada, false, `No debe exponerse ${prohibido}.`);
+    }
+
+    // Incluso una versión marcada como aprobada fuera del formulario conserva
+    // su texto en privado mientras no exista la revisión de T-021.
+    const exacta = 'Calle ficticia 5, casa 12';
+    const coordenadas = '13.71234° N, 89.12345° O';
+    await entorno.pool.query(
+      'UPDATE versiones_anuncio SET titulo = $1, descripcion = $2, zona = $1 WHERE id = $3::uuid',
+      [exacta, coordenadas, cuerpo.versionId]
+    );
+    for (const ruta of ['/api/casas/' + cuerpo.casaId, '/']) {
+      const respuesta = await entorno.request(ruta);
+      assert.equal(respuesta.status, 200);
+      const contenido = await respuesta.text();
+      assert.ok(!contenido.includes(exacta));
+      assert.ok(!contenido.includes(coordenadas));
     }
 
     // La casa con cero parqueos proyecta el cero y no un valor ausente.
@@ -648,6 +666,14 @@ test('rechaza combinación geográfica inválida, cifras malformadas y direcció
     const zonaCoordenadas = await publicar(entorno, sesion, { ...COMPLETA, zona: 'Punto 13.7123, -89.1234' });
     assert.equal(zonaCoordenadas.status, 422);
     assert.deepEqual((await zonaCoordenadas.json()).campos, { zona: MENSAJES_CASA.zona });
+
+    for (const campo of ['zona', 'titulo', 'descripcion']) {
+      for (const exacta of ['Calle ficticia 5, casa 12', '13.71234° N, 89.12345° O']) {
+        const respuesta = await publicar(entorno, sesion, { ...COMPLETA, [campo]: exacta });
+        assert.equal(respuesta.status, 422, campo);
+        assert.deepEqual((await respuesta.json()).campos, { [campo]: MENSAJES_CASA[campo] });
+      }
+    }
 
     assert.equal(await contarCasas(entorno, cuenta.id), 0, 'Un rechazo no debe crear ninguna casa.');
     assert.equal(await contarVersiones(entorno), 0);

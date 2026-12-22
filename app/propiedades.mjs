@@ -23,6 +23,12 @@ export function vistaPublicaCasa(casa) {
   if (!casa || typeof casa !== 'object') throw new PublicError(404, 'Casa no encontrada.');
   const publica = {};
   for (const campo of CAMPOS_PUBLICOS_CASA) publica[campo] = casa[campo] ?? null;
+  // Hasta que T-021 pueda acreditar su revisión, una ficha con ubicación solo
+  // publica campos estructurados. Conserva el texto de las fichas legadas.
+  for (const campo of CAMPOS_TEXTO_LIBRE) {
+    if (casa.departamento != null || casa.municipio != null || casa.zona != null
+      || contieneUbicacionExacta(publica[campo])) publica[campo] = null;
+  }
   return publica;
 }
 
@@ -166,8 +172,17 @@ export const MAX_DIGITOS_ENTEROS_AREA = 9;
 // Un texto de anuncio no admite caracteres de control ni ángulos: se muestra en HTML.
 // El salto de línea y el tabulador se conservan en la descripción.
 const patronTextoInvalido = /[\u0000-\u0008\u000b\u000c\u000e-\u001f<>]/;
-// Un par de coordenadas decimales dentro de la zona aproximada delataría la ubicación exacta.
-const patronCoordenadas = /-?\d{1,3}\.\d{4,}\s*[,;/ ]\s*-?\d{1,3}\.\d{4,}/;
+// Filtro de entrada para formatos comunes. La proyección nunca lo usa como
+// única garantía para publicar texto libre de una ficha con ubicación.
+const patronCoordenadas = /[+-]?\d{1,3}[.,]\d{3,}\s*°?\s*(?:[NS]\b\s*)?[,;/\s]+\s*[+-]?\d{1,3}[.,]\d{3,}|[+-]?\d{1,3}\s*°\s*(?:\d{1,2}\s*['′]\s*)?(?:\d{1,2}(?:[.,]\d+)?\s*["″]\s*)?[NSEOW]\b/iu;
+const patronDireccion = /\b(?:casa|lote|apartamento|apto\.?|inmueble|puerta)\s*(?:n(?:[.º°]|umero)?\s*|#\s*)?\d+\b|\b(?:calle|avenida|pasaje|pje\.?|av\.?)\b[^\n,;]{0,60}(?:#\s*\d+|\bnumero\s+\d+)|\b(?:calle|avenida|pasaje)\s+\d+\b/iu;
+
+function contieneUbicacionExacta(texto) {
+  if (typeof texto !== 'string') return false;
+  const normalizado = texto.normalize('NFKC').replace(/\p{Cf}/gu, '');
+  const sinTildes = normalizado.normalize('NFD').replace(/\p{M}/gu, '');
+  return patronCoordenadas.test(normalizado) || patronDireccion.test(sinTildes);
+}
 const patronEntero = /^\d+$/;
 const patronEnteroNegativo = /^-\d+$/;
 const patronArea = /^(\d*)(?:\.(\d{1,2}))?$/;
@@ -294,7 +309,7 @@ function validarUbicacion(input, campos, valores) {
     if (typeof input.zona !== 'string'
       || [...zona].length > LONGITUD_ZONA
       || patronTextoInvalido.test(zona)
-      || patronCoordenadas.test(zona)) {
+      || contieneUbicacionExacta(zona)) {
       campos.zona = MENSAJES_CASA.zona;
       valores.zona = entradaConservada(input.zona);
     } else {
@@ -324,7 +339,7 @@ export function validarCasa(input) {
   const longitudTitulo = [...titulo].length;
   if (typeof tituloEntrada !== 'string'
     || longitudTitulo < LONGITUD_TITULO.min || longitudTitulo > LONGITUD_TITULO.max
-    || patronTextoInvalido.test(titulo)) {
+    || patronTextoInvalido.test(titulo) || contieneUbicacionExacta(titulo)) {
     campos.titulo = MENSAJES_CASA.titulo;
     valores.titulo = entradaConservada(tituloEntrada);
   } else {
@@ -334,7 +349,7 @@ export function validarCasa(input) {
   const descripcionEntrada = input.descripcion;
   const descripcion = normalizarDescripcion(descripcionEntrada);
   if (typeof descripcionEntrada !== 'string'
-    || [...descripcion].length > LONGITUD_DESCRIPCION || patronTextoInvalido.test(descripcion)) {
+    || [...descripcion].length > LONGITUD_DESCRIPCION || patronTextoInvalido.test(descripcion) || contieneUbicacionExacta(descripcion)) {
     campos.descripcion = MENSAJES_CASA.descripcion;
     valores.descripcion = entradaConservada(descripcionEntrada);
   } else {
