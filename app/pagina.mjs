@@ -1,6 +1,6 @@
 import { consentText, consentVersion } from './config.mjs';
 import { DEPARTAMENTOS_SV } from './territorio.mjs';
-import { etiquetaOperacion, etiquetaUnidad, OPERACIONES } from '../public/moneda.js';
+import { etiquetaOperacion, etiquetaUnidad, formatearImporte, OPERACIONES } from '../public/moneda.js';
 
 const entities = {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'};
 export const esc = value => String(value ?? '').replace(/[&<>"']/g, letter => entities[letter]);
@@ -120,10 +120,26 @@ ${ayuda ? `<span class="fine">${esc(ayuda)}</span>` : ''}</label>
 <p class="field-error" id="perfil-error-${id}" role="status"></p>`;
 }
 
-// Panel privado del anunciante. La cuenta y su perfil llegan resueltos desde la sesión:
-// la vista no recibe identificadores de cuenta ni tokens. El listado de casas se reserva
-// para T-019 y aquí solo se anuncia su espacio.
-export function misPropiedadesPage({house, origin, usuario, perfil}) {
+function inventarioPrivado({ casas, pagina, siguiente }) {
+  const estados = { borrador: 'Borrador', pendiente: 'En revisión', aprobada: 'Aprobada', rechazada: 'Requiere cambios' };
+  const filas = casas.map(casa => {
+    const id = encodeURIComponent(casa.id);
+    const importe = formatearImporte(Number(casa.importe), casa.operacion) || 'Importe pendiente';
+    return `<li><strong>${esc(casa.titulo)}</strong>
+<p>${esc(etiquetaOperacion(casa.operacion) || 'Operación pendiente')} · ${esc(importe)}</p>
+<p>${casa.publica ? 'Visible al público' : 'Sin publicación activa'} · ${esc(estados[casa.estado] || casa.estado)} · Revisión ${esc(casa.revision)}</p>
+${casa.estado === 'borrador' ? `<a href="/mis-propiedades/${id}/editar">Editar borrador</a>` : ''}
+${casa.publica ? `<a href="/api/casas/${id}">Enlace público</a>` : ''}</li>`;
+  }).join('');
+  return `<div id="mis-casas">${filas ? `<ul>${filas}</ul>` :
+    `<p>${pagina === 1 ? 'Todavía no tienes propiedades.' : 'Esta página no tiene propiedades.'}</p>`}
+${pagina > 1 || siguiente ? `<nav aria-label="Páginas de propiedades">
+${pagina > 1 ? `<a href="?pagina=${pagina - 1}">Anterior</a>` : ''}
+<span>Página ${pagina}</span>
+${siguiente ? `<a href="?pagina=${pagina + 1}">Siguiente</a>` : ''}</nav>` : ''}</div>`;
+}
+
+export function misPropiedadesPage({house, origin, usuario, perfil, inventario}) {
   const preview = house.demostracion ? 'Demostración · ' : '';
   const publico = perfil?.publico ?? {};
   const privado = perfil?.privado ?? {};
@@ -176,7 +192,7 @@ ${campoPerfil({ id: 'contactoMovil', etiqueta: 'Móvil de contacto', ayuda: 'Opc
 </form>
 <noscript><p>Activa JavaScript para guardar tu perfil.</p></noscript></section>
 <section class="card" aria-labelledby="titulo-casas"><h3 id="titulo-casas">Tus casas</h3>
-<p class="fine" id="mis-casas">El listado de tus propiedades se incorpora en el siguiente paso. Aquí aparecerán tus borradores y publicaciones.</p>
+${inventarioPrivado(inventario)}
 <p><a href="/publicar">Publicar una casa</a></p></section>
 </div>
 </div></main><footer class="wrap"><span class="brand">Casa Abierta</span><span>${esc(origin)} · Panel del anunciante</span></footer>
@@ -214,9 +230,10 @@ function opcionesUbicacion() {
 // CSRF se deriva de la cookie; el anuncio se guarda como borrador privado en POST /api/casas.
 // El importe y la vista previa comparten el formato monetario de public/moneda.js, que el
 // navegador importa para actualizar la vista previa mientras se escribe.
-export function publicarPage({ house, origin, usuario, csrfToken = '' }) {
+export function publicarPage({ house, origin, usuario, csrfToken = '', borrador = null }) {
   const preview = house.demostracion ? 'Demostración · ' : '';
-  const inicial = OPERACIONES[0];
+  const inicial = borrador ? borrador.operacion : OPERACIONES[0];
+  const api = borrador ? `/api/casas/${encodeURIComponent(borrador.casaId)}` : '/api/casas';
   const operaciones = OPERACIONES.map(valor =>
     `<label><input type="radio" name="operacion" value="${valor}"${valor === inicial ? ' checked' : ''}> ${esc(etiquetaOperacion(valor))} · ${esc(etiquetaUnidad(valor))}</label>`
   ).join('');
@@ -240,14 +257,14 @@ export function publicarPage({ house, origin, usuario, csrfToken = '' }) {
 <p><a href="/mis-propiedades">Volver a mis propiedades</a></p></div>
 <div class="panel-cards">
 <section class="card" aria-labelledby="titulo-anuncio"><h3 id="titulo-anuncio">Datos del anuncio</h3>
-<form id="publicar-formulario" method="post" action="/api/casas" data-api="/api/casas" data-csrf="${esc(csrfToken)}">
+<form id="publicar-formulario" method="post" action="${api}" data-api="${api}" data-csrf="${esc(csrfToken)}"${borrador ? ` data-borrador="${esc(JSON.stringify(borrador))}"` : ''}>
 <fieldset class="modes" aria-describedby="publicar-error-operacion"><legend>¿Qué ofreces?</legend>
 ${operaciones}</fieldset>
 <p class="field-error" id="publicar-error-operacion" role="status"></p>
 <fieldset class="grupo"><legend>Anuncio</legend>
 ${campoPublicar({ id: 'titulo', etiqueta: 'Título', ayuda: 'Entre 1 y 120 caracteres.', atributos: ' required maxlength="120" autocomplete="off"' })}
 ${campoPublicar({ id: 'descripcion', etiqueta: 'Descripción', ayuda: 'Opcional. Hasta 10000 caracteres.', control: 'area', atributos: ' maxlength="10000"' })}
-${campoPublicar({ id: 'importe', etiqueta: 'Importe en dólares', ayuda: 'Escribe el importe con punto decimal y hasta dos decimales, por ejemplo 1250.50.', tipo: 'text', atributos: ' required inputmode="decimal" autocomplete="off"' })}
+${campoPublicar({ id: 'importe', etiqueta: 'Importe en dólares', ayuda: 'Escribe el importe con punto decimal y hasta dos decimales, por ejemplo 1250.50.', tipo: 'text', atributos: `${borrador ? '' : ' required'} inputmode="decimal" autocomplete="off"` })}
 </fieldset>
 <fieldset class="grupo"><legend>Ubicación aproximada</legend>
 <p class="fine">Solo se publica la ubicación aproximada. No escribas la dirección exacta ni coordenadas.</p>

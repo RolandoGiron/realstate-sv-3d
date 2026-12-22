@@ -644,7 +644,7 @@ test('separa los datos públicos del contacto privado y muestra la verificación
   });
 });
 
-test('el panel reserva el listado de casas para T-019', {
+test('el perfil conserva su sección de propiedades', {
   skip: sinBase ? pendiente : false
 }, async t => {
   await conEntorno(async entorno => {
@@ -657,16 +657,14 @@ test('el panel reserva el listado de casas para T-019', {
     const panel = await leerPerfil(entorno, sesion, { ip: '203.0.113.122', ruta: '/mis-propiedades' });
     assert.equal(panel.status, 200);
     const html = await panel.text();
-    assert.equal(html.includes('Casa Ficticia Reservada'), false);
-    assert.equal(html.includes(casa.id), false);
-    assert.match(html, /El listado de tus propiedades se incorpora en el siguiente paso/);
+    assert.match(html, /Casa Ficticia Reservada/);
+    assert.ok(html.includes(`/mis-propiedades/${casa.id}/editar`));
     assert.match(html, /id="mis-casas"/);
     const { rows: [{ n: casas }] } = await entorno.pool.query(
       'SELECT count(*)::int AS n FROM casas WHERE cuenta_id = $1::uuid', [cuenta.id]);
     assert.equal(casas, 1);
 
-    t.diagnostic('Reserva T-019: la casa ficticia de la cuenta no aparece en /mis-propiedades; '
-      + 'el panel solo anuncia el espacio del listado.');
+    t.diagnostic('El panel de perfil muestra la propiedad y su acceso de edición.');
   });
 });
 

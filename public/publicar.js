@@ -159,7 +159,11 @@ async function leerJson(respuesta) {
 }
 
 if (form && mensaje) {
+  const borrador = form.dataset?.borrador ? JSON.parse(form.dataset.borrador) : null;
+  const capturar = () => Object.fromEntries(CAMPOS.map(campo => [campo, entradaDe(campo)]));
+  if (borrador) aplicarValores(borrador);
   actualizarPrevia();
+  let guardados = borrador ? capturar() : null;
   form.addEventListener('input', actualizarPrevia);
   form.addEventListener('change', actualizarPrevia);
 
@@ -170,9 +174,17 @@ if (form && mensaje) {
     mensaje.textContent = 'Guardando…';
     limpiarAvisos();
     try {
-      const datos = Object.fromEntries(new FormData(form).entries());
+      const entradas = borrador ? capturar() : Object.fromEntries(new FormData(form).entries());
+      const cambios = borrador
+        ? Object.fromEntries(Object.entries(entradas).filter(([campo, valor]) => guardados[campo] !== valor))
+        : entradas;
+      if (borrador && !Object.keys(cambios).length) {
+        mensaje.textContent = 'No hay cambios por guardar.';
+        return;
+      }
+      const datos = borrador ? { ...cambios, versionId: borrador.versionId, revision: borrador.revision } : cambios;
       const respuesta = await fetch(form.dataset.api || form.action, {
-        method: 'POST',
+        method: borrador ? 'PATCH' : 'POST',
         credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
@@ -184,7 +196,7 @@ if (form && mensaje) {
       const resultado = await leerJson(respuesta);
       if (respuesta.status === 422) {
         const primero = mostrarAvisos(resultado.campos);
-        aplicarValores(resultado.valores, resultado.campos);
+        if (!borrador) aplicarValores(resultado.valores, resultado.campos);
         mensaje.textContent = resultado.error || 'Revisa los datos de la casa.';
         actualizarPrevia();
         primero?.focus();
@@ -193,7 +205,12 @@ if (form && mensaje) {
       if (!respuesta.ok) {
         throw new Error(resultado.error || 'No se pudo guardar la casa. Intenta de nuevo.');
       }
-      form.reset();
+      if (borrador) {
+        borrador.revision = resultado.revision;
+        guardados = entradas;
+      } else {
+        form.reset();
+      }
       actualizarPrevia();
       mensaje.textContent = `Guardamos tu casa como borrador privado (revisión ${resultado.revision}).`;
     } catch (error) {

@@ -22,7 +22,7 @@ import {
 import { openRecords, PublicError, saveEntry, slotsFor, validateEntry } from './app/registro.mjs';
 import {
   obtenerCasaPublica, vistaPublicaCasa, crearCasa,
-  obtenerBorradorCasa, guardarBorradorCasa
+  obtenerBorradorCasa, guardarBorradorCasa, listarMisPropiedades
 } from './app/propiedades.mjs';
 import { autorizarAdministrador, autorizarCasa, exigirCuentaActiva } from './app/permisos.mjs';
 import { directivasCspAlmacenamiento } from './app/almacenamiento.mjs';
@@ -193,15 +193,23 @@ export function createApp(settings = readSettings(), {
           const cuenta = await exigirCuentaActiva(usuario, { obtenerPool });
           const perfil = await obtenerPerfil(obtenerPool(), cuenta.cuentaId);
           if (path === '/api/perfil') return json(res, 200, { perfil, csrfToken: tokenCsrfDeSolicitud(req) });
-          const documento = misPropiedadesPage({...settings, usuario, perfil});
+          const paginas = url.searchParams.getAll('pagina');
+          if (paginas.length > 1) throw new PublicError(400, 'Indica una sola página.');
+          const inventario = await listarMisPropiedades(obtenerPool(), cuenta.cuentaId, paginas[0]);
+          const documento = misPropiedadesPage({...settings, usuario, perfil, inventario});
           res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
           return res.end(req.method === 'HEAD' ? undefined : documento);
         }
         // T-016: formulario de publicación. Solo se sirve con una sesión válida y activa.
-        if (path === '/publicar') {
+        const rutaEdicion = /^\/mis-propiedades\/([0-9a-f-]+)\/editar$/i.exec(path);
+        if (path === '/publicar' || rutaEdicion) {
           const usuario = await usuarioDeSesion(req);
           await exigirCuentaActiva(usuario, { obtenerPool });
-          const documento = publicarPage({...settings, usuario, csrfToken: tokenCsrfDeSolicitud(req)});
+          const borrador = rutaEdicion ? await obtenerPool().transaction(async q => {
+            const recurso = await autorizarCasa(usuario, rutaEdicion[1], 'editar', { consulta: q });
+            return obtenerBorradorCasa(q, recurso);
+          }) : null;
+          const documento = publicarPage({...settings, usuario, borrador, csrfToken: tokenCsrfDeSolicitud(req)});
           res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
           return res.end(req.method === 'HEAD' ? undefined : documento);
         }

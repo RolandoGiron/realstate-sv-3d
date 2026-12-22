@@ -9,6 +9,33 @@ import { MONEDA, OPERACIONES, analizarImporte, importeDeCentavos, unidadDeOperac
 // pendientes o borradores.
 const patronUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+export async function listarMisPropiedades(db, cuentaId, paginaEntrada = '1') {
+  const limite = 3;
+  const pagina = Number(paginaEntrada);
+  if (!/^[1-9]\d*$/.test(paginaEntrada) || !Number.isSafeInteger(pagina)
+    || pagina > Math.floor(Number.MAX_SAFE_INTEGER / limite)) {
+    throw new PublicError(400, 'Indica una página válida.');
+  }
+  const { rows } = await db.query(`
+    SELECT c.id::text AS id, v.titulo, v.operacion, v.importe_centavos::text AS importe,
+           v.estado, v.revision,
+           (a.disponible AND visible.estado = 'aprobada') IS TRUE AS publica
+    FROM casas c
+    JOIN anuncios a ON a.casa_id = c.id AND a.cuenta_id = c.cuenta_id
+    JOIN LATERAL (
+      SELECT * FROM versiones_anuncio
+      WHERE casa_id = c.id AND cuenta_id = c.cuenta_id
+      ORDER BY numero DESC, id DESC LIMIT 1
+    ) v ON true
+    LEFT JOIN versiones_anuncio visible ON visible.id = a.version_aprobada_id
+      AND visible.casa_id = c.id AND visible.cuenta_id = c.cuenta_id
+    WHERE c.cuenta_id = $1::uuid
+    ORDER BY v.actualizado_en DESC, c.id DESC
+    LIMIT $2 OFFSET $3
+  `, [cuentaId, limite + 1, (pagina - 1) * limite]);
+  return { pagina, siguiente: rows.length > limite, casas: rows.slice(0, limite) };
+}
+
 // T-017: la proyección pública incluye la ubicación aproximada (departamento, municipio y
 // zona) y las características comparables. La dirección exacta y las coordenadas no se
 // guardan ni se publican: el servidor las rechaza al recibirlas.
