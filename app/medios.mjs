@@ -5,7 +5,7 @@ import { ErrorAlmacenamiento } from './almacenamiento.mjs';
 const MIB = 1024 * 1024;
 const PARTE = 8 * MIB;
 const TTL = 300;
-const formatos = { foto: ['jpg','jpeg','png','webp'], video: ['mp4','mov','webm'] };
+const formatos = { foto: ['jpg','jpeg','png','webp'], video: ['mp4','mov','webm'], video360: ['mp4','mov','webm'] };
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 function editable(recurso, versionId) {
@@ -23,7 +23,7 @@ function tamanos(bytes) {
 }
 
 function estado(medio, partes = []) {
-  return { medioId: medio.id, estado: medio.estado, nombre: medio.nombre, bytes: Number(medio.bytes),
+  return { medioId: medio.id, estado: medio.estado, tipo: medio.tipo, diagnostico: medio.diagnostico_video ?? null, nombre: medio.nombre, bytes: Number(medio.bytes),
     partesRecibidas: partes.map(({ numeroParte, bytes }) => ({ numeroParte, bytes })) };
 }
 
@@ -73,6 +73,16 @@ export async function operarMedio(q, almacen, usuario, id, accion, input, ahora)
   const { rows: [medio] } = await q('SELECT * FROM medios WHERE id = $1 FOR UPDATE', [id]);
   editable(recurso, medio.version_id);
   const args = argumentos(medio);
+  if (accion === 'tipo') {
+    if (medio.estado !== 'cargado' || !['video', 'video360'].includes(medio.tipo)
+      || !['video', 'video360'].includes(input?.tipo)) {
+      throw new PublicError(422, 'Solo puedes corregir la selección de un video cargado.');
+    }
+    if (input.tipo === medio.tipo) return estado(medio);
+    await q('UPDATE medios SET tipo = $2, diagnostico_video = NULL, actualizado_en = $3 WHERE id = $1',
+      [id, input.tipo, ahora]);
+    return estado({ ...medio, tipo: input.tipo, diagnostico_video: null });
+  }
   if (accion === 'cancelar') {
     if (medio.estado === 'cancelado') return estado(medio);
     if (medio.estado !== 'subiendo') throw new PublicError(409, 'La carga ya fue finalizada.');

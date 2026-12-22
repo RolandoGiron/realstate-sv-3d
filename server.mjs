@@ -230,7 +230,7 @@ export function createApp(settings = readSettings(), {
           : ordenarGaleria(q, usuario, casaId, input));
         return json(res, 200, { fotos });
       }
-      const rutaMedio = /^\/api\/medios\/([^/]+)(?:\/(renovar|finalizar))?$/.exec(path);
+      const rutaMedio = /^\/api\/medios\/([^/]+)(?:\/(renovar|finalizar|tipo))?$/.exec(path);
       const inicioMedio = req.method === 'POST' && path === '/api/medios';
       const accionMedio = rutaMedio && (
         (req.method === 'GET' && !rutaMedio[2] && 'consultar') ||
@@ -245,7 +245,7 @@ export function createApp(settings = readSettings(), {
           throw new PublicError(403, 'Confirma la carga desde tu página.');
         }
         if (!almacen) throw new PublicError(503, 'Las cargas no están habilitadas.');
-        const input = inicioMedio || accionMedio === 'renovar' ? await body(req) : null;
+        const input = inicioMedio || accionMedio === 'renovar' || accionMedio === 'tipo' ? await body(req) : null;
         const ahora = clock();
         try {
           const resultado = await obtenerPool().transaction(q => inicioMedio
