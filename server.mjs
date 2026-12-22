@@ -1,3 +1,4 @@
+import { iniciarMedio, operarMedio } from './app/medios.mjs';
 import { atenderReporte, colaModeracion, decidirRevision, leerRevision, registrarReporte } from './app/moderacion.mjs';
 import { datosPrevia, enviarRevision } from './app/envios.mjs';
 import { createServer } from 'node:http';
@@ -28,7 +29,7 @@ import {
   crearBorradorSucesor, cambiarDisponibilidad, registrarContactoCasa
 } from './app/propiedades.mjs';
 import { autorizarAdministrador, autorizarCasa, exigirCuentaActiva } from './app/permisos.mjs';
-import { directivasCspAlmacenamiento } from './app/almacenamiento.mjs';
+import { crearAlmacenamiento, directivasCspAlmacenamiento, ErrorAlmacenamiento } from './app/almacenamiento.mjs';
 
 function politicaCsp(r2) {
   const { connect, img, media } = directivasCspAlmacenamiento(r2);
@@ -89,10 +90,12 @@ export function createApp(settings = readSettings(), {
   clock = () => new Date(),
   cuentasPool = null,
   correo = null,
-  transporteCorreo = null
+  transporteCorreo = null,
+  almacenamiento = null
 } = {}) {
   const db = openRecords(settings);
   const {house,media} = settings;
+  const almacen = almacenamiento;
   const csp = politicaCsp(settings.r2);
   const html = page(settings);
   const htmlRegistro = registroPage(settings);
@@ -196,6 +199,33 @@ export function createApp(settings = readSettings(), {
           : adminPage({ ...settings, usuario: admin, cola: await colaModeracion(obtenerPool()), csrfToken });
         res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
         return res.end(req.method === 'HEAD' ? undefined : documento);
+      }
+      const rutaMedio = /^\/api\/medios\/([^/]+)(?:\/(renovar|finalizar))?$/.exec(path);
+      const inicioMedio = req.method === 'POST' && path === '/api/medios';
+      const accionMedio = rutaMedio && (
+        (req.method === 'GET' && !rutaMedio[2] && 'consultar') ||
+        (req.method === 'DELETE' && !rutaMedio[2] && 'cancelar') ||
+        (req.method === 'POST' && rutaMedio[2])
+      );
+      if (inicioMedio || accionMedio) {
+        const usuario = await usuarioDeSesion(req);
+        if (!usuario) throw new PublicError(401, 'Inicia sesión para continuar.');
+        if (req.method !== 'GET' && (!origenPermitido(req, { requerido: true }) ||
+          !csrfValido(req, tokenSesionDeSolicitud(req)))) {
+          throw new PublicError(403, 'Confirma la carga desde tu página.');
+        }
+        if (!almacen) throw new PublicError(503, 'Las cargas no están habilitadas.');
+        const input = inicioMedio || accionMedio === 'renovar' ? await body(req) : null;
+        const ahora = clock();
+        try {
+          const resultado = await obtenerPool().transaction(q => inicioMedio
+            ? iniciarMedio(q, almacen, usuario, input, ahora)
+            : operarMedio(q, almacen, usuario, rutaMedio[1], accionMedio, input, ahora));
+          return json(res, inicioMedio ? 201 : 200, resultado);
+        } catch (error) {
+          if (error instanceof ErrorAlmacenamiento) throw new PublicError(502, 'No se pudo confirmar la operación en el almacenamiento.');
+          throw error;
+        }
       }
       if (req.method === 'GET' || req.method === 'HEAD') {
         if (path === '/') { res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-cache'}); return res.end(req.method === 'HEAD' ? undefined : html); }
@@ -531,7 +561,8 @@ export function createApp(settings = readSettings(), {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const settings = readSettings();
-  const server = createApp(settings);
+  const almacenamiento = settings.r2 ? crearAlmacenamiento(process.env, { siteOrigin: settings.origin }) : null;
+  const server = createApp(settings, { almacenamiento });
   server.listen(settings.port,settings.host,()=> console.log('Casa Abierta · ' + settings.origin + (settings.house.demostracion?' · muestra':' · publicación real')));
   for (const signal of ['SIGTERM','SIGINT']) process.on(signal,()=>server.close());
 }

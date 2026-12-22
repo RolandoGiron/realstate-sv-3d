@@ -422,9 +422,10 @@ export function crearClienteS3(config, { fetchImpl = globalThis.fetch, ahora = (
       return uploadId;
     },
 
-    async firmarParte({ bucket, clave, uploadId, numeroParte, ttlSegundos }) {
+    async firmarParte({ bucket, clave, uploadId, numeroParte, ttlSegundos, bytes }) {
       const { fecha, amzDate, fechaCorta } = fechaFirma(ahora());
       const alcance = `${fechaCorta}/${config.region}/s3/aws4_request`;
+      const headers = bytes === undefined ? {} : { "content-length": String(bytes) };
       const base = [
         ['partNumber', String(numeroParte)],
         ['uploadId', uploadId],
@@ -432,10 +433,10 @@ export function crearClienteS3(config, { fetchImpl = globalThis.fetch, ahora = (
         ['X-Amz-Credential', `${config.accessKeyId}/${alcance}`],
         ['X-Amz-Date', amzDate],
         ['X-Amz-Expires', String(ttlSegundos)],
-        ['X-Amz-SignedHeaders', 'host']
+        ['X-Amz-SignedHeaders', bytes === undefined ? 'host' : 'content-length;host']
       ];
       const firma = crearFirmaS3(config, {
-        metodo: 'PUT', bucket, clave, pares: base, headers: {}, payloadHash: 'UNSIGNED-PAYLOAD',
+        metodo: 'PUT', bucket, clave, pares: base, headers, payloadHash: 'UNSIGNED-PAYLOAD',
         fecha, amzDate, fechaCorta, incluirAmz: false
       });
       const url = new URL(config.endpoint);
@@ -446,6 +447,22 @@ export function crearClienteS3(config, { fetchImpl = globalThis.fetch, ahora = (
         metodo: 'PUT',
         expiraEn: new Date(fecha.getTime() + ttlSegundos * 1000).toISOString()
       };
+    },
+
+    async listarPartes({ bucket, clave, uploadId }) {
+      const respuesta = await pedir({
+        metodo: 'GET', bucket, clave, pares: [['uploadId', uploadId]],
+        esperados: [200], etiqueta: 'las partes de la carga'
+      });
+      const xml = await respuesta.text();
+      if (extraerXml(xml, 'IsTruncated') === 'true') {
+        throw new ErrorAlmacenamiento('El proveedor devolvió demasiadas partes.', { estado: 502 });
+      }
+      return Array.from(xml.matchAll(/<Part>([\s\S]*?)<\/Part>/g), ([, parte]) => ({
+        numeroParte: Number(extraerXml(parte, 'PartNumber')),
+        etag: extraerXml(parte, 'ETag'),
+        bytes: Number(extraerXml(parte, 'Size'))
+      }));
     },
 
     async completarCarga({ bucket, clave, uploadId, partes }) {
@@ -591,14 +608,15 @@ export function crearAlmacenamiento(env = process.env, {
       return { tipo, clave: resuelta.clave, uploadId };
     },
 
-    async firmarParte({ tipo = 'originales', clave, uploadId, numeroParte, ttlSegundos } = {}) {
+    async firmarParte({ tipo = 'originales', clave, uploadId, numeroParte, ttlSegundos, bytes } = {}) {
       const resuelta = resolverArgumentos({ tipo, clave });
       validarUploadId(uploadId);
       validarParteNumero(numeroParte);
+      if (bytes !== undefined && (!Number.isSafeInteger(bytes) || bytes < 1)) throw new TypeError("Tamaño de parte inválido.");
       const caducidad = validarCaducidad(
         ttlSegundos, config.caducidadCargaSegundos, MAX_CADUCIDAD_CARGA_SEGUNDOS, 'La caducidad de la parte');
       const firmada = await clienteS3.firmarParte({
-        ...resuelta, uploadId, numeroParte, ttlSegundos: caducidad
+        ...resuelta, uploadId, numeroParte, ttlSegundos: caducidad, bytes
       });
       return {
         url: firmada.url,
@@ -607,6 +625,12 @@ export function crearAlmacenamiento(env = process.env, {
         clave: resuelta.clave,
         numeroParte
       };
+    },
+
+    async listarPartes({ tipo = 'originales', clave, uploadId } = {}) {
+      const resuelta = resolverArgumentos({ tipo, clave });
+      validarUploadId(uploadId);
+      return clienteS3.listarPartes({ ...resuelta, uploadId });
     },
 
     async completarCargaPorPartes({ tipo = 'originales', clave, uploadId, partes } = {}) {

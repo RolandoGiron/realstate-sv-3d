@@ -1,0 +1,116 @@
+import { PublicError } from './registro.mjs';
+import { autorizarCasa } from './permisos.mjs';
+import { ErrorAlmacenamiento } from './almacenamiento.mjs';
+
+const MIB = 1024 * 1024;
+const PARTE = 8 * MIB;
+const TTL = 300;
+const formatos = { foto: ['jpg','jpeg','png','webp'], video: ['mp4','mov','webm'] };
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+function editable(recurso, versionId) {
+  if (recurso.versionId !== versionId || recurso.version?.estado !== 'borrador') {
+    throw new PublicError(409, 'La versión ya no es un borrador editable.');
+  }
+}
+
+function argumentos(medio) {
+  return { clave: medio.clave, uploadId: medio.carga_id };
+}
+
+function tamanos(bytes) {
+  return Array.from({ length: Math.ceil(bytes / PARTE) }, (_, i) => Math.min(PARTE, bytes - i * PARTE));
+}
+
+function estado(medio, partes = []) {
+  return { medioId: medio.id, estado: medio.estado, nombre: medio.nombre, bytes: Number(medio.bytes),
+    partesRecibidas: partes.map(({ numeroParte, bytes }) => ({ numeroParte, bytes })) };
+}
+
+async function permisos(almacen, medio, recibidas, solo) {
+  const recibidos = new Set(recibidas.map(p => p.numeroParte));
+  const partes = tamanos(Number(medio.bytes)).map((bytes, i) => ({ numeroParte: i + 1, bytes }));
+  return Promise.all(partes.filter(p => !recibidos.has(p.numeroParte) && (!solo || solo.has(p.numeroParte))).map(async parte => {
+    const { url, expiraEn } = await almacen.firmarParte({ ...argumentos(medio), ...parte, ttlSegundos: TTL });
+    return { ...parte, url, expiraEn };
+  }));
+}
+
+export async function iniciarMedio(q, almacen, usuario, input, ahora) {
+  const tipo = input?.tipo;
+  const nombre = typeof input?.nombre === 'string' ? input.nombre.trim() : '';
+  const extension = nombre.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase();
+  const bytes = input?.bytes;
+  if (!Object.hasOwn(formatos, tipo) || !nombre || nombre.length > 180 || /[\\/\u0000-\u001f]/.test(nombre)
+      || !formatos[tipo].includes(extension) || !Number.isSafeInteger(bytes)
+      || bytes < 1 || bytes > (tipo === 'foto' ? 12 : 200) * MIB || !uuid.test(input?.versionId)) {
+    throw new PublicError(422, 'Revisa el formato, el tamaño y la versión del archivo.');
+  }
+  const recurso = await autorizarCasa(usuario, input.casaId, 'medios', { consulta: q, bloquear: 'actualizar' });
+  editable(recurso, input.versionId);
+  const { rows: [{ total }] } = await q(
+    "SELECT count(*)::int AS total FROM medios WHERE version_id = $1 AND estado <> 'cancelado'", [input.versionId]
+  );
+  if (total >= 12) throw new PublicError(422, 'Este borrador admite hasta doce archivos.');
+  const carga = await almacen.iniciarCargaPorPartes({ extension });
+  try {
+    const { rows: [medio] } = await q(
+      'INSERT INTO medios (casa_id,cuenta_id,version_id,tipo,nombre,bytes,clave,carga_id,creado_en,actualizado_en) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9) RETURNING *',
+      [recurso.casaId, recurso.cuentaId, input.versionId, tipo, nombre, bytes, carga.clave, carga.uploadId, ahora]
+    );
+    return { ...estado(medio), partes: await permisos(almacen, medio, []) };
+  } catch (error) {
+    await almacen.abortarCargaPorPartes(carga).catch(() => {});
+    throw error;
+  }
+}
+
+export async function operarMedio(q, almacen, usuario, id, accion, input, ahora) {
+  if (!uuid.test(id)) throw new PublicError(404, 'Archivo no encontrado.');
+  const { rows: [enlace] } = await q('SELECT casa_id, cuenta_id FROM medios WHERE id = $1', [id]);
+  if (!enlace || enlace.cuenta_id !== usuario.cuentaId) throw new PublicError(404, 'Archivo no encontrado.');
+  const recurso = await autorizarCasa(usuario, enlace.casa_id, 'medios', { consulta: q, bloquear: 'actualizar' });
+  const { rows: [medio] } = await q('SELECT * FROM medios WHERE id = $1 FOR UPDATE', [id]);
+  editable(recurso, medio.version_id);
+  const args = argumentos(medio);
+  if (accion === 'cancelar') {
+    if (medio.estado === 'cancelado') return estado(medio);
+    if (medio.estado !== 'subiendo') throw new PublicError(409, 'La carga ya fue finalizada.');
+    await almacen.abortarCargaPorPartes(args);
+    // Si la finalización llegó al proveedor antes de que se confirmara la base, elimina la copia.
+    await almacen.eliminar(args);
+    await q("UPDATE medios SET estado = 'cancelado', actualizado_en = $2 WHERE id = $1", [id, ahora]);
+    return estado({ ...medio, estado: 'cancelado' });
+  }
+  if (medio.estado === 'cancelado') throw new PublicError(409, 'La carga fue cancelada.');
+  if (medio.estado === 'cargado') return estado(medio);
+
+  const esperadas = tamanos(Number(medio.bytes));
+  if (accion === 'finalizar') {
+    let terminado;
+    try { terminado = await almacen.consultarTamano(args); }
+    catch (error) {
+      if (!(error instanceof ErrorAlmacenamiento) || error.estado !== 404) throw error;
+    }
+    if (terminado === undefined) {
+      const partes = (await almacen.listarPartes(args)).sort((a,b) => a.numeroParte - b.numeroParte);
+      if (partes.length !== esperadas.length || partes.some((p,i) => p.numeroParte !== i + 1 || p.bytes !== esperadas[i])) {
+        throw new PublicError(409, 'Todavía faltan partes válidas de la carga.');
+      }
+      await almacen.completarCargaPorPartes({ ...args, partes });
+      terminado = await almacen.consultarTamano(args);
+    }
+    if (terminado.bytes !== Number(medio.bytes)) throw new PublicError(409, 'El tamaño final no coincide con el anunciado.');
+    await q("UPDATE medios SET estado = 'cargado', actualizado_en = $2 WHERE id = $1", [id, ahora]);
+    return estado({ ...medio, estado: 'cargado' });
+  }
+
+  const partes = (await almacen.listarPartes(args)).filter(p => esperadas[p.numeroParte - 1] === p.bytes);
+  if (accion === 'consultar') return estado(medio, partes);
+  const lista = input?.partes;
+  if (!Array.isArray(lista) || !lista.length || lista.length > esperadas.length ||
+      !lista.every(n => Number.isInteger(n) && n >= 1 && n <= esperadas.length)) {
+    throw new PublicError(422, 'Indica las partes que deseas renovar.');
+  }
+  return { ...estado(medio, partes), partes: await permisos(almacen, medio, partes, new Set(lista)) };
+}
