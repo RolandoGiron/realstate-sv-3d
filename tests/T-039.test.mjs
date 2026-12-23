@@ -152,7 +152,7 @@ test('migración 022 registra derechos por casa, rechaza duplicados e intervalos
     const migraciones = leerMigraciones();
     const migracion = migraciones.find(fila => fila.version === 22);
     assert.equal(migracion.nombre, 'derechos-premium');
-    assert.equal(migraciones.length, 22);
+    assert.ok(migraciones.length >= 22);
 
     const anunciante = await insertarCuenta(db, 'anunciante.t039@example.test');
     const admin = await insertarCuenta(db, 'admin.t039@example.test', 'administrador');
@@ -206,13 +206,13 @@ test('migración 022 registra derechos por casa, rechaza duplicados e intervalos
     ]);
     const segunda = await migrar(db);
     assert.deepEqual(segunda.aplicadas, []);
-    assert.deepEqual(segunda.previas, Array.from({ length: 22 }, (_, i) => i + 1));
+    assert.deepEqual(segunda.previas, migraciones.map(fila => fila.version));
     const fotosDespues = await Promise.all([
       db.query('SELECT * FROM derechos_premium ORDER BY casa_id'),
       db.query('SELECT * FROM historial_premium ORDER BY id')
     ]);
     assert.deepEqual(fotosDespues, fotosAntes);
-    t.diagnostic('Migración 022: primera aplicación [1..22], reaplicación aplicadas=[] previas=22 filas_derechos=1 filas_historial=1; duplicados y revocación incoherente rechazados.');
+    t.diagnostic(`Migración 022: incluida en ${migraciones.length} versiones, reaplicación sin cambios. Una vigencia y un evento preservados; duplicados y revocación incoherente rechazados.`);
   });
 });
 

@@ -1,4 +1,5 @@
 import { bandejaCasa, cambiarSolicitud, avisarRetiro } from './app/bandeja.mjs';
+import { aplicarCambioPremium } from './app/premium.mjs';
 import { horariosCasa, registrarSolicitudCasa } from './app/solicitudes.mjs';
 import { consultarRecorrido } from './app/recorrido.mjs';
 import { paginaCatalogo, paginaFicha } from './app/catalogo.mjs';
@@ -249,6 +250,15 @@ export function createApp(settings = readSettings(), {
           });
           res.writeHead(200, { ...privateHeaders, 'Content-Type': 'image/jpeg', 'Content-Length': foto.length });
           return res.end(foto);
+        }
+        const premium = /^\/api\/admin\/casas\/([^/]+)\/premium$/.exec(path);
+        if (req.method === 'POST' && premium) {
+          const input = await body(req);
+          const resultado = await obtenerPool().transaction(async consulta => {
+            const actor = await autorizarAdministrador(usuario, { consulta, bloquear: true });
+            return aplicarCambioPremium(consulta, { actor, casaId: premium[1], input, reloj: clock });
+          });
+          return json(res, 200, resultado);
         }
         const decision = /^\/api\/admin\/revisiones\/([^/]+)\/decision$/.exec(path);
         const reporte = /^\/api\/admin\/reportes\/([^/]+)\/atender$/.exec(path);
