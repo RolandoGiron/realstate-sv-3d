@@ -157,7 +157,7 @@ function inventarioPrivado({ casas, pagina, siguiente }, csrfToken) {
 ${casa.estado === 'borrador' ? `<a href="/mis-propiedades/${id}/editar">Editar borrador</a> · <a href="/mis-propiedades/${id}/previsualizar">Previsualizar</a>` : ''}
 ${casa.publica ? `<a href="/api/casas/${id}">Enlace público</a>` : ''}
 ${editarPublicada}
-${casa.aprobada ? `<a href="/api/casas/${id}/actividad">Historial de consultas y citas</a>` : ''}
+${casa.aprobada ? `<a href="/mis-propiedades?casa=${id}#interesados">Historial de consultas y citas</a>` : ''}
 ${gestion}</li>`;
   }).join('');
   return `<div id="mis-casas">${filas ? `<ul>${filas}</ul>` :
@@ -168,7 +168,42 @@ ${pagina > 1 ? `<a href="?pagina=${pagina - 1}">Anterior</a>` : ''}
 ${siguiente ? `<a href="?pagina=${pagina + 1}">Siguiente</a>` : ''}</nav>` : ''}</div>`;
 }
 
-export function misPropiedadesPage({house, origin, usuario, perfil, inventario, csrfToken}) {
+const etiquetasBandeja = {
+  pendiente:'Pendiente', contactada:'Contactada', reservada:'Reservada', asistida:'Asistida', cancelada:'Cancelada'
+};
+
+function bandejaPrivada(bandeja, csrfToken) {
+  const { casas, casaId, estado, solicitudes, avisos } = bandeja;
+  return `<section class="card" id="interesados" aria-labelledby="titulo-interesados">
+    <h3 id="titulo-interesados">Interesados</h3>
+    <form method="get" action="/mis-propiedades#interesados">
+      <label class="field">Casa<select name="casa">
+        ${casas.map(casa => `<option value="${esc(casa.id)}"${casa.id === casaId ? ' selected' : ''}>${esc(casa.titulo)}</option>`).join('')}
+      </select></label>
+      <label class="field">Estado<select name="estado"><option value="">Todos</option>
+        ${Object.entries(etiquetasBandeja).map(([valor, etiqueta]) =>
+          `<option value="${valor}"${valor === estado ? ' selected' : ''}>${etiqueta}</option>`).join('')}
+      </select></label>
+      <button type="submit" class="button primary">Filtrar</button>
+    </form>
+    ${avisos.map(a => `<p class="demo-note" role="status">Citas pendientes al retirar el anuncio: ${a.pendientes}.</p>`).join('')}
+    ${solicitudes.length ? `<ul class="solicitudes-privadas">${solicitudes.map(s => {
+      const opciones = s.estado === 'pendiente' ? ['contactada'] :
+        s.estado === 'reservada' ? ['asistida', 'cancelada'] : [];
+      const hora = s.inicio ? new Date(s.inicio).toLocaleString('es-SV',{timeZone:'America/El_Salvador'}) : '';
+      return `<li><strong>${esc(s.nombre)}</strong> · ${etiquetasBandeja[s.estado] ?? 'Sin cita'}
+      <p>${esc(s.correo)} · ${esc(s.movil)}</p>${hora ? `<p>Visita ${esc(hora)} (hora de El Salvador)</p>` : ''}
+      ${opciones.length ? `<form data-moderar data-recargar data-metodo="PATCH" data-csrf="${esc(csrfToken)}"
+        method="post" action="/api/casas/${esc(casaId)}/solicitudes/${esc(s.referencia)}">
+        <label class="field">Actualizar estado<select name="estado">${opciones.map(valor =>
+          `<option value="${valor}">${etiquetasBandeja[valor]}</option>`).join('')}</select></label>
+        <button type="submit">Guardar estado</button><p role="status"></p>
+      </form>` : ''}</li>`;
+    }).join('')}</ul>` : '<p>No hay solicitudes para el filtro seleccionado.</p>'}
+  </section>`;
+}
+
+export function misPropiedadesPage({house, origin, usuario, perfil, inventario, bandeja, csrfToken}) {
   const preview = house.demostracion ? 'Demostración · ' : '';
   const publico = perfil?.publico ?? {};
   const privado = perfil?.privado ?? {};
@@ -223,6 +258,7 @@ ${campoPerfil({ id: 'contactoMovil', etiqueta: 'Móvil de contacto', ayuda: 'Opc
 <section class="card" aria-labelledby="titulo-casas"><h3 id="titulo-casas">Tus casas</h3>
 ${inventarioPrivado(inventario, csrfToken)}
 <p><a href="/publicar">Publicar una casa</a></p></section>
+${bandeja ? bandejaPrivada(bandeja, csrfToken) : ''}
 </div>
 </div></main><footer class="wrap"><span class="brand">Casa Abierta</span><span>${esc(origin)} · Panel del anunciante</span></footer>
 </body></html>`;

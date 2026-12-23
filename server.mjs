@@ -1,3 +1,4 @@
+import { bandejaCasa, cambiarSolicitud, avisarRetiro } from './app/bandeja.mjs';
 import { horariosCasa, registrarSolicitudCasa } from './app/solicitudes.mjs';
 import { consultarRecorrido } from './app/recorrido.mjs';
 import { paginaCatalogo, paginaFicha } from './app/catalogo.mjs';
@@ -367,6 +368,15 @@ export function createApp(settings = readSettings(), {
           res.writeHead(200, { ...privateHeaders, 'Content-Type': 'text/html; charset=utf-8' });
           return res.end(req.method === 'HEAD' ? undefined : documento);
         }
+        const solicitudes = /^\/api\/casas\/([^/]+)\/solicitudes$/.exec(path);
+        if (solicitudes) {
+          const usuario = await usuarioDeSesion(req);
+          const bandeja = await obtenerPool().transaction(async query => {
+            await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+            return bandejaCasa(query, usuario, solicitudes[1], url.searchParams.get('estado'));
+          });
+          return json(res, 200, bandeja);
+        }
         const horarios = /^\/api\/casas\/([^/]+)\/horarios$/.exec(path);
         if (horarios) {
           const agenda = await obtenerPool().transaction(async query => {
@@ -414,7 +424,23 @@ export function createApp(settings = readSettings(), {
           const paginas = url.searchParams.getAll('pagina');
           if (paginas.length > 1) throw new PublicError(400, 'Indica una sola página.');
           const inventario = await listarMisPropiedades(obtenerPool(), cuenta.cuentaId, paginas[0]);
-          const documento = misPropiedadesPage({...settings, usuario, perfil, inventario, csrfToken: tokenCsrfDeSolicitud(req)});
+          const bandeja = await obtenerPool().transaction(async query => {
+            await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+            const autorizada = await exigirCuentaActiva(usuario, { consulta: query });
+            if (!autorizada.permisos.includes('gestionar-propiedades') ||
+                !autorizada.permisos.some(permiso => ['recibir-consultas','gestionar-citas'].includes(permiso))) return null;
+            const { rows: casas } = await query(`
+              SELECT ca.id::text AS id, COALESCE(ve.titulo, ca.titulo) AS titulo
+              FROM casas ca LEFT JOIN LATERAL (
+                SELECT titulo FROM versiones_anuncio WHERE casa_id = ca.id ORDER BY numero DESC LIMIT 1
+              ) ve ON true
+              WHERE ca.cuenta_id = $1 ORDER BY ca.creado_en DESC, ca.id`, [autorizada.cuentaId]);
+            const casaId = url.searchParams.get('casa') || casas[0]?.id;
+            if (!casaId) return null;
+            const estado = url.searchParams.get('estado');
+            return { casas, casaId, estado, ...await bandejaCasa(query, usuario, casaId, estado) };
+          });
+          const documento = misPropiedadesPage({...settings, usuario, perfil, inventario, bandeja, csrfToken: tokenCsrfDeSolicitud(req)});
           res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
           return res.end(req.method === 'HEAD' ? undefined : documento);
         }
@@ -456,8 +482,8 @@ export function createApp(settings = readSettings(), {
           const actividad = await obtenerPool().transaction(async q => {
             const recurso = await autorizarCasa(usuario, rutaActividad[1], 'consultas', { consulta: q });
             const consultas = await q(
-              'SELECT c.id::text AS referencia, c.tipo, c.nombre, c.correo, c.movil, c.creado_en, r.nombre AS responsable, t.inicio, t.fin, t.estado FROM consultas c JOIN responsables r ON r.id = c.responsable_id LEFT JOIN citas t ON t.consulta_id = c.id WHERE c.casa_id = $1 AND r.cuenta_id = $2 ORDER BY c.creado_en DESC, c.id DESC LIMIT 100',
-              [recurso.casaId, recurso.cuentaId]
+              'SELECT c.id::text AS referencia, c.tipo, c.nombre, c.correo, c.movil, c.creado_en, r.nombre AS responsable, t.inicio, t.fin, t.estado FROM consultas c JOIN responsables r ON r.id = c.responsable_id LEFT JOIN citas t ON t.consulta_id = c.id WHERE c.casa_id = $1 AND r.cuenta_id = $2 AND (c.tipo = \'contacto\' OR $3) ORDER BY c.creado_en DESC, c.id DESC LIMIT 100',
+              [recurso.casaId, recurso.cuentaId, recurso.permisos.includes('gestionar-citas')]
             );
             return consultas.rows;
           });
@@ -593,10 +619,25 @@ export function createApp(settings = readSettings(), {
           const recurso = await autorizarCasa(usuario, rutaGestion[1], 'editar', {
             consulta: q, bloquear: 'actualizar'
           });
-          return rutaGestion[2] === 'borrador' ? crearBorradorSucesor(q, recurso, clock())
-            : cambiarDisponibilidad(q, recurso, input, clock());
+          const ahora = clock();
+          if (rutaGestion[2] === 'borrador') return crearBorradorSucesor(q, recurso, ahora);
+          const resultado = await cambiarDisponibilidad(q, recurso, input, ahora);
+          if (!resultado.repetida && resultado.situacion === 'retirada') await avisarRetiro(q, recurso.casaId, ahora);
+          return resultado;
         });
         return json(res, rutaGestion[2] === 'borrador' && !resultado.repetida ? 201 : 200, resultado);
+      }
+      const cambioSolicitud = /^\/api\/casas\/([^/]+)\/solicitudes\/([^/]+)$/.exec(path);
+      if (req.method === 'PATCH' && cambioSolicitud) {
+        const usuario = await usuarioDeSesion(req);
+        if (!usuario) throw new PublicError(401, 'Inicia sesión para continuar.');
+        if (!origenPermitido(req, { requerido: true }) || !csrfValido(req, tokenSesionDeSolicitud(req))) {
+          throw new PublicError(403, 'Confirma la edición desde tu página.');
+        }
+        const { estado } = await body(req);
+        const cambio = await obtenerPool().transaction(query =>
+          cambiarSolicitud(query, usuario, cambioSolicitud[1], cambioSolicitud[2], estado, clock()));
+        return json(res, 200, cambio);
       }
       const rutaContacto = /^\/api\/casas\/([^/]+)\/solicitudes$/.exec(path);
       if (req.method === 'POST' && rutaContacto) {

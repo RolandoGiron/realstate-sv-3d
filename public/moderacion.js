@@ -5,7 +5,7 @@ for (const form of document.querySelectorAll('form[data-moderar]')) {
     const mensaje = form.querySelector('[role="status"]');
     if (boton.disabled) return;
     const campos = new FormData(form);
-    const datos = {
+    const datos = form.dataset.metodo === 'PATCH' ? { estado: campos.get('estado') } : {
       motivo: campos.get('motivo'), accion: campos.get('accion'), decision: campos.get('decision'),
       revision: Number(form.dataset.revision),
       comprobaciones: Object.fromEntries(['responsable', 'derechos', 'privacidad', 'ubicacion', 'medios']
@@ -14,7 +14,7 @@ for (const form of document.querySelectorAll('form[data-moderar]')) {
     boton.disabled = true;
     try {
       const respuesta = await fetch(form.action, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': form.dataset.csrf },
+        method: form.dataset.metodo || 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': form.dataset.csrf },
         body: JSON.stringify(datos)
       });
       const cuerpo = await respuesta.json();
