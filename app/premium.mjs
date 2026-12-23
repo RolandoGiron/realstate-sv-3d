@@ -20,7 +20,11 @@ function normalizarInstante(ahora, reloj) {
   } else if (valor && typeof valor === 'object' && typeof valor.ahora === 'function') {
     valor = valor.ahora();
   }
-  const instante = valor instanceof Date ? new Date(valor.getTime()) : new Date(valor);
+  if (!(valor instanceof Date) && typeof valor !== 'number'
+    && !(typeof valor === 'string' && /T.*(?:Z|[+-]\d{2}:\d{2})$/i.test(valor))) {
+    throw new TypeError('El instante de consulta debe indicar explícitamente la zona horaria.');
+  }
+  const instante = new Date(valor);
   if (!Number.isFinite(instante.getTime())) {
     throw new TypeError('El instante de consulta debe ser una fecha UTC válida.');
   }
@@ -50,22 +54,6 @@ function resolverConsulta(opciones) {
   throw new TypeError('El acceso Premium necesita un grupo de conexiones válido.');
 }
 
-function estadoVigencia(fila, ahoraMs) {
-  if (!fila.inicio || !fila.venceEn) {
-    return { estado: 'ausente', activa: false };
-  }
-  const inicio = fila.inicio.getTime();
-  const vence = fila.venceEn.getTime();
-  const revocado = fila.revocadoEn ? fila.revocadoEn.getTime() : null;
-  const fin = revocado !== null && revocado < vence ? revocado : vence;
-  if (ahoraMs < inicio) return { estado: 'futura', activa: false };
-  if (ahoraMs >= fin) {
-    const revocada = revocado !== null && revocado <= vence && revocado <= ahoraMs;
-    return { estado: revocada ? 'revocada' : 'vencida', activa: false };
-  }
-  return { estado: 'vigente', activa: true };
-}
-
 function motivoVigencia(estado) {
   return {
     ausente: 'vigencia_ausente',
@@ -83,20 +71,27 @@ export async function resolverAcceso(casaId, ahora, opciones) {
       throw new PublicError(404, 'Casa no encontrada.');
     }
     const instante = normalizarInstante(ahora, opciones?.reloj ?? opciones?.clock);
-    const { rows: [fila] } = await consulta.query(`
+    const consultar = typeof consulta === 'function' ? consulta : consulta.query.bind(consulta);
+    const { rows: [fila] } = await consultar(`
       SELECT ca.id::text AS "casaId",
              ca.cuenta_id::text AS "cuentaId",
              cu.estado AS "estadoCuenta",
              an.alias,
              ve.id::text AS "versionId",
              ve.estado AS "versionEstado",
-             ve.responsable_id IS NOT NULL AS "responsablePublicado",
              d.inicio,
              d.vence_en AS "venceEn",
              d.revocado_en AS "revocadoEn",
              d.actor_id::text AS "actorId",
              d.motivo,
              d.referencia,
+             CASE
+               WHEN d.inicio IS NULL THEN 'ausente'
+               WHEN d.revocado_en <= d.vence_en AND d.revocado_en <= $2::timestamptz THEN 'revocada'
+               WHEN $2::timestamptz < d.inicio THEN 'futura'
+               WHEN $2::timestamptz >= d.vence_en THEN 'vencida'
+               ELSE 'vigente'
+             END AS "estadoVigencia",
              COALESCE(der.guiado, false) AS guiado,
              COALESCE(der.portada, false) AS portada,
              COALESCE(der.esferico, false) AS esferico
@@ -107,16 +102,11 @@ export async function resolverAcceso(casaId, ahora, opciones) {
         ON ve.id = an.version_aprobada_id
        AND ve.casa_id = an.casa_id
        AND ve.cuenta_id = an.cuenta_id
-      LEFT JOIN LATERAL (
-        SELECT derecho.inicio, derecho.vence_en, derecho.revocado_en,
-               derecho.actor_id, derecho.motivo, derecho.referencia
-        FROM derechos_premium derecho
-        WHERE derecho.casa_id = ca.id
-      ) d ON true
+      LEFT JOIN derechos_premium d ON d.casa_id = ca.id
       LEFT JOIN LATERAL (
         SELECT bool_or(t.resultado#>>'{salidas,guiado,clave}' IS NOT NULL) AS guiado,
                bool_or(t.resultado#>>'{salidas,portada,clave}' IS NOT NULL) AS portada,
-               bool_or(t.resultado#>>'{salidas,esferico,clave}' IS NOT NULL) AS esferico
+               bool_or(m.tipo = 'video360' AND NULLIF(t.resultado#>>'{salidas,esferico,clave}', '') IS NOT NULL) AS esferico
         FROM medios m
         JOIN trabajos_medios t
           ON t.medio_id = m.id
@@ -125,6 +115,9 @@ export async function resolverAcceso(casaId, ahora, opciones) {
         JOIN solicitudes_revision s
           ON s.version_id = m.version_id
          AND s.casa_id = m.casa_id
+        JOIN decisiones_revision decision
+          ON decision.version_id = m.version_id
+         AND decision.decision = 'aprobar'
         WHERE m.version_id = ve.id
           AND m.casa_id = ca.id
           AND m.cuenta_id = ca.cuenta_id
@@ -147,7 +140,7 @@ export async function resolverAcceso(casaId, ahora, opciones) {
           WHERE muestra.version_id = ve.id
             AND muestra.condiciones->>'medioMuestra' IS NOT NULL
         )
-    `, [casaId]);
+    `, [casaId, instante]);
     if (!fila) throw new PublicError(404, 'Casa no encontrada.');
 
     const derivados = {
@@ -155,12 +148,8 @@ export async function resolverAcceso(casaId, ahora, opciones) {
       portada: Boolean(fila.portada),
       esferico: Boolean(fila.esferico)
     };
-    const vigencia = estadoVigencia({
-      inicio: fila.inicio ?? null,
-      venceEn: fila.venceEn ?? null,
-      revocadoEn: fila.revocadoEn ?? null
-    }, instante.getTime());
-    const premium = vigencia.activa;
+    const estado = fila.estadoVigencia;
+    const premium = estado === 'vigente';
     const gratuito = derivados.guiado;
     const interactivo = premium && derivados.esferico;
     return {
@@ -172,7 +161,7 @@ export async function resolverAcceso(casaId, ahora, opciones) {
       versionEstado: fila.versionEstado,
       derivados,
       vigencia: fila.inicio ? {
-        estado: vigencia.estado,
+        estado,
         inicio: fila.inicio.toISOString(),
         venceEn: fila.venceEn.toISOString(),
         revocadoEn: fila.revocadoEn ? fila.revocadoEn.toISOString() : null,
@@ -185,10 +174,10 @@ export async function resolverAcceso(casaId, ahora, opciones) {
         gratuito,
         interactivo
       },
-      motivo: motivoVigencia(vigencia.estado),
+      motivo: motivoVigencia(estado),
       motivoInteractivo: interactivo
         ? 'premium_activo'
-        : premium ? 'derivado_interactivo_no_aprobado' : motivoVigencia(vigencia.estado),
+        : premium ? 'derivado_interactivo_no_aprobado' : motivoVigencia(estado),
       consultadoEn: instante.toISOString()
     };
   } finally {

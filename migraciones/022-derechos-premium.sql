@@ -17,6 +17,10 @@ CREATE TABLE derechos_premium (
   CONSTRAINT derecho_premium_actor FOREIGN KEY (actor_id)
     REFERENCES cuentas(id) ON DELETE RESTRICT ON UPDATE RESTRICT,
   CONSTRAINT derecho_premium_intervalo CHECK (vence_en > inicio),
+  CONSTRAINT derecho_premium_fechas_finitas CHECK (
+    isfinite(inicio) AND isfinite(vence_en) AND isfinite(actualizado_en)
+    AND (revocado_en IS NULL OR isfinite(revocado_en))
+  ),
   CONSTRAINT derecho_premium_motivo_valido CHECK (char_length(btrim(motivo)) BETWEEN 5 AND 500),
   CONSTRAINT derecho_premium_referencia_valida CHECK (char_length(btrim(referencia)) BETWEEN 1 AND 200)
 );
@@ -37,6 +41,10 @@ CREATE TABLE historial_premium (
   CONSTRAINT historial_premium_actor FOREIGN KEY (actor_id)
     REFERENCES cuentas(id) ON DELETE RESTRICT ON UPDATE RESTRICT,
   CONSTRAINT historial_premium_intervalo CHECK (vence_en > inicio),
+  CONSTRAINT historial_premium_fechas_finitas CHECK (
+    isfinite(inicio) AND isfinite(vence_en) AND isfinite(registrado_en)
+    AND (revocado_en IS NULL OR isfinite(revocado_en))
+  ),
   CONSTRAINT historial_premium_revocacion CHECK ((accion = 'revocar') = (revocado_en IS NOT NULL)),
   CONSTRAINT historial_premium_motivo_valido CHECK (char_length(btrim(motivo)) BETWEEN 5 AND 500),
   CONSTRAINT historial_premium_referencia_valida CHECK (char_length(btrim(referencia)) BETWEEN 1 AND 200)

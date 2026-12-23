@@ -369,7 +369,41 @@ test('video plano con vigencia activa ofrece solo contenido gratuito elegible', 
     assert.equal(acceso.acceso.gratuito, true);
     assert.equal(acceso.acceso.interactivo, false);
     assert.equal(acceso.motivoInteractivo, 'derivado_interactivo_no_aprobado');
+    await db.query('UPDATE trabajos_medios SET resultado=$2 WHERE medio_id=$1',
+      [casa.medios[0].id, { salidas: salidas360 }]);
+    const resultadoResidual = await resolverAcceso(casa.casaId, new Date(MEDIO), { db });
+    assert.equal(resultadoResidual.acceso.interactivo, false);
     t.diagnostic('Video plano: vigencia vigente, guiado gratuito disponible y acceso interactivo denegado por falta de derivado esférico.');
+  });
+});
+
+test('la transacción conserva la precisión PostgreSQL y exige aprobación del derivado', {
+  skip: sinBase ? pendiente : false
+}, async t => {
+  await conEsquema(async ({ db }) => {
+    const anunciante = await insertarCuenta(db, 'precision.t039@example.test');
+    const admin = await insertarCuenta(db, 'admin.precision.t039@example.test', 'administrador');
+    const casa = await insertarCasaPublicada(db, {
+      cuentaId: anunciante, adminId: admin, titulo: 'Casa precisión T-039',
+      videos: [{ tipo: 'video360', salidas: salidas360 }]
+    });
+    await insertarVigencia(db, {
+      casaId: casa.casaId, actorId: admin, referencia: 'precision-t039',
+      inicio: '2026-12-23T12:00:00.000500Z', venceEn: '2026-12-23T13:00:00.000500Z'
+    });
+    const acceso = instante => db.transaction(consulta => resolverAcceso(casa.casaId, instante, consulta));
+    await assert.rejects(acceso('2026-12-23T12:00:00'), /zona horaria/);
+    assert.equal((await acceso(INICIO)).vigencia.estado, 'futura');
+    assert.equal((await acceso('2026-12-23T12:00:00.001Z')).acceso.interactivo, true);
+    assert.equal((await acceso(VENCE)).acceso.interactivo, true);
+    assert.equal((await acceso('2026-12-23T13:00:00.001Z')).vigencia.estado, 'vencida');
+    await assert.rejects(
+      db.query("UPDATE derechos_premium SET vence_en='infinity' WHERE casa_id=$1", [casa.casaId]),
+      { code: '23514' }
+    );
+    await db.query('DELETE FROM decisiones_revision WHERE version_id=$1', [casa.versionId]);
+    assert.deepEqual((await acceso(MEDIO)).acceso, { gratuito: false, interactivo: false });
+    t.diagnostic('Se rechazan fechas sin zona e infinitas. Las fronteras con microsegundos se resuelven en SQL. Una consulta transaccional autoriza solo derivados con decisión aprobatoria.');
   });
 });
 
