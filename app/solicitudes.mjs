@@ -1,0 +1,97 @@
+import { createHash } from 'node:crypto';
+import { availableSlots } from './agenda.mjs';
+import { consentText, consentVersion, responsableConsentimientoCasa, zone } from './config.mjs';
+import { obtenerCasaPublica } from './propiedades.mjs';
+import { PublicError, validateEntry } from './registro.mjs';
+
+const minutos = hora => Number(hora.slice(0, 2)) * 60 + Number(hora.slice(3));
+const horaLocal = instante => new Date(instante.getTime() - 6 * 3600000).toISOString().slice(0, 16);
+
+async function horariosDisponibles(query, casa, visitas, ahora) {
+  const { rows: [solicitud] } = await query(
+    'SELECT condiciones FROM solicitudes_revision WHERE version_id = $1', [casa.versionId]);
+  const semanal = {};
+  for (const { dia, desde, hasta } of solicitud?.condiciones.horarios ?? []) {
+    const turnos = semanal[dia % 7] ??= [];
+    for (let n = minutos(desde); n + visitas.duracionMin <= minutos(hasta); n += visitas.duracionMin) {
+      turnos.push(String(Math.floor(n / 60)).padStart(2, '0') + ':' + String(n % 60).padStart(2, '0'));
+    }
+  }
+  const { rows: ocupados } = await query(`
+    SELECT inicio, fin FROM citas WHERE responsable_id = $1 AND estado = 'reservada'
+      AND fin > $2 AND inicio < $2::timestamptz + ($3 + 1) * interval '1 day'`,
+    [casa.responsableId, ahora, visitas.diasVisibles]);
+  const horarios = availableSlots({ ...visitas, semanal }, [], ahora).filter(({ inicio, fin }) => {
+    const comienzo = Date.parse(inicio);
+    const cierre = Date.parse(fin);
+    return !ocupados.some(cita => comienzo < cita.fin.getTime() && cierre > cita.inicio.getTime());
+  });
+  return { zona: zone, versionId: casa.versionId, duracion: visitas.duracionMin, horarios };
+}
+
+export async function horariosCasa(query, casaId, visitas, ahora) {
+  const casa = await obtenerCasaPublica({ query }, casaId);
+  return horariosDisponibles(query, casa, visitas, ahora);
+}
+
+function comprobante(fila, repetida) {
+  return { referencia: fila.referencia, repetida, tipo: fila.tipo,
+    estado: fila.inicio ? 'reservada' : 'pendiente', horario: fila.inicio ? horaLocal(fila.inicio) : null,
+    duracion: fila.inicio ? (fila.fin - fila.inicio) / 60000 : null };
+}
+
+async function recibida(query, casaId, solicitud, huella) {
+  const { rows: [fila] } = await query(`
+    SELECT c.id::text AS referencia, c.huella, c.tipo, t.inicio, t.fin
+    FROM consultas c LEFT JOIN citas t ON t.consulta_id = c.id
+    WHERE c.casa_id = $1 AND c.solicitud = $2`, [casaId, solicitud]);
+  if (fila && fila.huella !== huella) throw new PublicError(409, 'La solicitud cambió. Inicia otra.');
+  return fila ? comprobante(fila, true) : null;
+}
+
+export async function registrarSolicitudCasa(query, casaId, input, visitas, ahora) {
+  // La lectura inicial valida el identificador. Estos bloqueos coordinan con suspensión y bajas.
+  await obtenerCasaPublica({ query }, casaId);
+  await query('SELECT cu.id FROM cuentas cu JOIN casas c ON c.cuenta_id = cu.id WHERE c.id = $1 FOR SHARE OF cu', [casaId]);
+  await query('SELECT casa_id FROM anuncios WHERE casa_id = $1 FOR SHARE', [casaId]);
+  const casa = await obtenerCasaPublica({ query }, casaId);
+  const entrada = validateEntry(input);
+  const huella = createHash('sha256').update(JSON.stringify(entrada)).digest('hex');
+  if (entrada.tipo === 'visita') {
+    await query('SELECT id FROM responsables WHERE id = $1 FOR NO KEY UPDATE', [casa.responsableId]);
+  }
+  const previa = await recibida(query, casaId, entrada.solicitud, huella);
+  if (previa) return previa;
+  if (input.versionId != null && input.versionId !== casa.versionId) {
+    throw new PublicError(409, 'La ficha cambió. Recarga la página para continuar.');
+  }
+  let turno;
+  if (entrada.tipo === 'visita') {
+    const { horarios } = await horariosDisponibles(query, casa, visitas, ahora);
+    turno = horarios.find(slot => slot.id === entrada.horario);
+    if (!turno) throw new PublicError(409, 'Ese horario ya no está disponible. Elige otro.');
+  }
+  const { rows: [nueva] } = await query(`
+    INSERT INTO consultas (solicitud,casa_id,version_id,responsable_id,huella,tipo,nombre,correo,movil,
+      consentimiento,aviso,fuente,medio,campana,contenido,creado_en)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+    ON CONFLICT (casa_id, solicitud) DO NOTHING RETURNING id::text AS referencia, tipo`, [
+    entrada.solicitud, casaId, casa.versionId, casa.responsableId, huella, entrada.tipo, entrada.nombre,
+    entrada.correo, entrada.movil, consentText({ responsable: responsableConsentimientoCasa }), consentVersion,
+    entrada.fuente, entrada.medio, entrada.campana, entrada.contenido, ahora
+  ]);
+  if (!nueva) return recibida(query, casaId, entrada.solicitud, huella);
+  if (turno) {
+    try {
+      const { rows: [cita] } = await query(`
+        INSERT INTO citas (consulta_id,casa_id,responsable_id,inicio,fin,creado_en)
+        VALUES ($1,$2,$3,$4,$5,$6) RETURNING inicio,fin`,
+      [nueva.referencia, casaId, casa.responsableId, turno.inicio, turno.fin, ahora]);
+      return comprobante({ ...nueva, ...cita }, false);
+    } catch (error) {
+      if (error.code === '23P01') throw new PublicError(409, 'Ese horario ya no está disponible. Elige otro.');
+      throw error;
+    }
+  }
+  return comprobante(nueva, false);
+}

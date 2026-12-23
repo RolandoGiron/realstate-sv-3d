@@ -69,7 +69,7 @@ export function paginaCatalogo(resultado, error = '') {
     </nav>`);
 }
 
-export function paginaFicha(casa) {
+export function paginaFicha(casa, visitas) {
   const titulo = casa.titulo || 'Casa disponible';
   const ubicacion = [casa.zona, casa.municipio, casa.departamento].filter(Boolean).join(', ');
   const caracteristicas = [
@@ -103,7 +103,7 @@ export function paginaFicha(casa) {
     </section>` : ''}
     <section class="contacto-ficha" aria-labelledby="contactar-titulo">
       <h2 id="contactar-titulo">Contactar al anunciante</h2>
-      ${formularioContacto({ responsable: responsableConsentimientoCasa }, '', false, '/api/casas/' + casa.casaId + '/solicitudes')}
+      ${formularioContacto({ responsable: responsableConsentimientoCasa, visitas }, '', true, '/api/casas/' + casa.casaId + '/solicitudes')}
     </section>
   </article>`, '<script type="module" src="/casa.js"></script>');
 }

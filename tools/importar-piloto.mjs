@@ -199,8 +199,8 @@ export async function importarPiloto(db, {
           huella, tipo, nombre, correo, movil, consentimiento, aviso, fuente, medio, campana, contenido,
           (extract(epoch FROM creado_en) * 1000)::numeric::text AS creado_ms
           ${versionInicial ? ', version_id' : ''}
-          FROM ${prefix}consultas WHERE id = $1::uuid OR solicitud = $2::uuid FOR UPDATE`,
-        [record.referencia, record.solicitud]);
+          FROM ${prefix}consultas WHERE id = $1::uuid OR (casa_id = $3::uuid AND solicitud = $2::uuid) FOR UPDATE`,
+        [record.referencia, record.solicitud, casa]);
         if (!rows.length) {
           pendientes.push(record);
           continue;

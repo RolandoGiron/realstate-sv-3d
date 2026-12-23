@@ -61,16 +61,21 @@ async function refreshSlots() {
   slot.disabled=true;
   slot.replaceChildren(new Option('Cargando horarios…',''));
   try {
-    const data=await get('/api/horarios');
+    const data=await get(apiCasa + '/horarios');
+    if (fichaPublica && data.versionId !== fichaPublica.dataset.version) {
+      throw new Error('La ficha cambió. Recarga la página para consultar los horarios vigentes.');
+    }
     if (request !== scheduleSerial) return;
     slot.replaceChildren(new Option('Selecciona un horario',''));
     for (const item of data.horarios) slot.add(new Option(svDate.format(new Date(item.inicio)),item.id));
     slot.disabled=!data.horarios.length;
     el('slot-info').textContent=data.horarios.length ? 'Hora de El Salvador · ' + data.duracion + ' minutos.' : 'Los horarios están ocupados. Elige «Que me contacten» para coordinar otra fecha.';
-  } catch {
+  } catch (error) {
     if (request !== scheduleSerial) return;
     slot.replaceChildren(new Option('Horarios sin conexión',''));
-    el('slot-info').textContent='No pudimos obtener horarios. Vuelve a elegir «Agendar visita» o solicita contacto.';
+    el('slot-info').textContent=error instanceof TypeError
+      ? 'No pudimos obtener horarios. Vuelve a elegir «Agendar visita» o solicita contacto.'
+      : error.message;
   }
 }
 function modeChanged() {
@@ -129,7 +134,7 @@ form?.addEventListener('submit',async event=>{
     el('form-msg').textContent='Elige un horario disponible o solicita contacto.'; return;
   }
   const data={tipo:f.tipo.value,nombre:f.nombre.value,correo:f.correo.value,movil:f.movil.value,
-    horario:f.tipo.value==='visita'?slot.value:null,autorizo:f.autorizo.checked,aviso:f.autorizo.value,empresa:f.empresa.value,origen};
+    horario:f.tipo.value==='visita'?slot.value:null,autorizo:f.autorizo.checked,aviso:f.autorizo.value,empresa:f.empresa.value,origen,versionId:fichaPublica?.dataset.version};
   const fingerprint=JSON.stringify(data);
   if (!lastSubmission || fingerprint!==lastSubmission.fingerprint) lastSubmission={fingerprint,id:newId()};
   button.disabled=true; el('form-msg').textContent='Enviando…';

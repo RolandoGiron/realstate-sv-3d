@@ -1,0 +1,61 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { consentVersion } from '../app/config.mjs';
+import { sinBase } from './ayuda/borradores.mjs';
+import { conPortal } from './ayuda/portal.mjs';
+
+export function solicitud(datos = {}) {
+  return { solicitud: randomUUID(), tipo: 'visita', nombre: 'Visitante de ensayo',
+    correo: 'visitante@example.test', movil: '+50370000000', aviso: consentVersion, autorizo: true,
+    origen: {utm_source: 'prueba', utm_campaign: 'hito4'}, ...datos };
+}
+
+test('agenda UTC compite por responsable y conserva reintentos por casa', { skip: sinBase }, async t =>
+  conPortal(async ({ casas: [a,b,c], request, json,pool }) => {
+    const ruta = (casa, sufijo) => '/api/casas/' + casa.casaId + '/' + sufijo;
+    const api = c => ruta(c, 'solicitudes');
+    const horarios = async c => {
+      const respuesta = await request(ruta(c, 'horarios'));
+      assert.equal(respuesta.status,200);
+      const agenda = await respuesta.json();
+      assert.equal(agenda.zona,'America/El_Salvador');
+      return agenda.horarios;
+    };
+    const [turno] = await horarios(a);
+    assert.ok(turno.id.endsWith('T09:00'));
+    assert.ok(turno.inicio.endsWith('T15:00:00.000Z'));
+    assert.equal((Date.parse(turno.fin)-Date.parse(turno.inicio))/60000,45);
+    const enviar = (c,d) => json(api(c),'POST',d);
+    const primera = solicitud({horario:turno.id,versionId:a.versionId});
+    const segunda = {...primera, versionId:b.versionId};
+    assert.equal((await enviar(a,{...primera,autorizo:false})).status,422);
+    assert.equal((await enviar(a,{...primera,versionId:randomUUID()})).status,409);
+    const resultados = await Promise.all([enviar(a,primera),enviar(b,segunda)]);
+    assert.deepEqual(resultados.map(r => r.status).sort(),[201,409]);
+    const indice = resultados.findIndex(r=>r.status===201);
+    const ganadora = [a,b][indice];
+    const perdedora = [b,a][indice];
+    const datosGanadora = [primera,segunda][indice];
+    const datosPerdedora = [segunda,primera][indice];
+    const recibo = await resultados[indice].json();
+    assert.equal(recibo.estado,'reservada');
+    assert.equal(recibo.duracion,45);
+    assert.ok(!(await horarios(perdedora)).some(h=>h.id===turno.id));
+    const repetida = await enviar(ganadora,datosGanadora);
+    assert.equal(repetida.status,200);
+    assert.deepEqual(await repetida.json(),{...recibo,repetida:true});
+    assert.equal((await enviar(ganadora,{...datosGanadora,nombre:'Otro visitante'})).status,409);
+    assert.equal((await enviar(c,{...primera,versionId:c.versionId})).status,201);
+    await pool.query("UPDATE citas SET estado='cancelada',cancelada_en=now() WHERE consulta_id=$1",[recibo.referencia]);
+    assert.ok((await horarios(perdedora)).some(h=>h.id===turno.id));
+    assert.equal((await enviar(perdedora,datosPerdedora)).status,201);
+    const {rows:[conteo]} = await pool.query(`SELECT count(*)::int n FROM consultas
+      WHERE aviso=$1 AND fuente='prueba' AND campana='hito4'`,[consentVersion]);
+    assert.equal(conteo.n,3);
+    const {alias} = await (await request('/api/casas/' + a.casaId)).json();
+    const html = await (await request('/casas/' + alias)).text();
+    assert.match(html,/id="lead"/);
+    assert.doesNotMatch(html,/casa1@example.test/);
+    t.diagnostic('Consentimiento 422, versión distinta 409, mismo responsable 201 y 409, otro responsable 201, reintento 200, cancelación reabre 09:00 SV. Tres consultas con consentimiento y campaña.');
+  }));

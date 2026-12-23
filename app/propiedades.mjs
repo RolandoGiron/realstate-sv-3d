@@ -1,7 +1,5 @@
 import { createPool, databaseUrl } from './db.mjs';
-import { createHash } from 'node:crypto';
-import { consentText, consentVersion, responsableConsentimientoCasa } from './config.mjs';
-import { PublicError, validateEntry } from './registro.mjs';
+import { PublicError } from './registro.mjs';
 import { DEPARTAMENTOS_SV, buscarDepartamento, buscarMunicipio } from './territorio.mjs';
 import { MONEDA, OPERACIONES, analizarImporte, importeDeCentavos, unidadDeOperacion } from '../public/moneda.js';
 
@@ -767,30 +765,6 @@ export async function cambiarDisponibilidad(q, recurso, input, ahora) {
   await q('INSERT INTO cambios_disponibilidad (casa_id, actor_id, situacion, motivo, aplicada_en) VALUES ($1,$2,$3,$4,$5)',
     [recurso.casaId, recurso.cuentaId, siguiente, motivo, ahora]);
   return { situacion: siguiente, repetida: false };
-}
-
-// Consulta pública de contacto. Comparte el bloqueo del anuncio con las bajas y nunca
-// cambia registros históricos. La reserva por horario se conecta en T-035.
-export async function registrarContactoCasa(q, casaId, input, ahora) {
-  if (!patronUuid.test(casaId)) throw new PublicError(404, 'Casa no encontrada.');
-  await q('SELECT cu.id FROM cuentas cu JOIN casas c ON c.cuenta_id = cu.id WHERE c.id = $1 FOR SHARE OF cu', [casaId]);
-  await q('SELECT casa_id FROM anuncios WHERE casa_id = $1 FOR SHARE', [casaId]);
-  const casa = await obtenerCasaPublica({ query: q }, casaId);
-  const entrada = validateEntry(input);
-  if (entrada.tipo !== 'contacto') throw new PublicError(422, 'La agenda de esta ficha aún no admite reservas.');
-  const huella = createHash('sha256').update(JSON.stringify(entrada)).digest('hex');
-  const { rows: [nueva] } = await q(
-    'INSERT INTO consultas (solicitud,casa_id,version_id,responsable_id,huella,tipo,nombre,correo,movil,consentimiento,aviso,fuente,medio,campana,contenido,creado_en) ' +
-    'VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) ON CONFLICT (solicitud) DO NOTHING RETURNING id::text AS referencia',
-    [entrada.solicitud, casaId, casa.versionId, casa.responsableId, huella, entrada.tipo, entrada.nombre,
-      entrada.correo, entrada.movil, consentText({ responsable: responsableConsentimientoCasa }), consentVersion,
-      entrada.fuente, entrada.medio, entrada.campana, entrada.contenido, ahora]
-  );
-  if (nueva) return { ...nueva, repetida: false };
-  const { rows: [previa] } = await q('SELECT id::text AS referencia, huella FROM consultas WHERE solicitud = $1 AND casa_id = $2',
-    [entrada.solicitud, casaId]);
-  if (previa?.huella !== huella) throw new PublicError(409, 'La solicitud cambió. Inicia otra.');
-  return { referencia: previa.referencia, repetida: true };
 }
 
 // La galería puede reutilizar fotos de otra versión de la misma casa.

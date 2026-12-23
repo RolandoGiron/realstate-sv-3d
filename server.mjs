@@ -1,3 +1,4 @@
+import { horariosCasa, registrarSolicitudCasa } from './app/solicitudes.mjs';
 import { consultarRecorrido } from './app/recorrido.mjs';
 import { paginaCatalogo, paginaFicha } from './app/catalogo.mjs';
 import { limitesMedios, metricasMedios } from './app/consumo-medios.mjs';
@@ -32,7 +33,7 @@ import { openRecords, PublicError, saveEntry, slotsFor, validateEntry } from './
 import {
   obtenerFicha, claveFotoPublica, listarCatalogo, clavePortadaPublica, obtenerCasaPublica, vistaPublicaCasa, crearCasa,
   obtenerBorradorCasa, guardarBorradorCasa, listarMisPropiedades,
-  crearBorradorSucesor, cambiarDisponibilidad, registrarContactoCasa
+  crearBorradorSucesor, cambiarDisponibilidad
 } from './app/propiedades.mjs';
 import { autorizarAdministrador, autorizarCasa, exigirCuentaActiva } from './app/permisos.mjs';
 import { crearAlmacenamiento, directivasCspAlmacenamiento, ErrorAlmacenamiento } from './app/almacenamiento.mjs';
@@ -362,9 +363,17 @@ export function createApp(settings = readSettings(), {
         const ficha = /^\/casas\/([a-z0-9-]{3,80})$/.exec(path);
         if (ficha) {
           const casa = await obtenerFicha(obtenerPool(), ficha[1]);
-          const documento = paginaFicha(casa);
+          const documento = paginaFicha(casa, house.visitas);
           res.writeHead(200, { ...privateHeaders, 'Content-Type': 'text/html; charset=utf-8' });
           return res.end(req.method === 'HEAD' ? undefined : documento);
+        }
+        const horarios = /^\/api\/casas\/([^/]+)\/horarios$/.exec(path);
+        if (horarios) {
+          const agenda = await obtenerPool().transaction(async query => {
+            await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+            return horariosCasa(query, horarios[1], house.visitas, clock());
+          });
+          return json(res, 200, agenda);
         }
         const recorrido = /^\/api\/casas\/([^/]+)\/recorrido(?:\/([^/]+)\/(guiado|portada))?$/.exec(path);
         if (recorrido) {
@@ -595,7 +604,7 @@ export function createApp(settings = readSettings(), {
         const peer = settings.proxy && isIP(req.headers['x-real-ip'] || '') ? req.headers['x-real-ip'] : req.socket.remoteAddress;
         limit(peer);
         const entrada = await body(req);
-        const resultado = await obtenerPool().transaction(q => registrarContactoCasa(q, rutaContacto[1], entrada, clock()));
+        const resultado = await obtenerPool().transaction(q => registrarSolicitudCasa(q, rutaContacto[1], entrada, house.visitas, clock()));
         return json(res, resultado.repetida ? 200 : 201, resultado);
       }
       const rutaReporte = /^\/api\/casas\/([^/]+)\/reportes$/.exec(path);
