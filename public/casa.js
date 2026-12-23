@@ -67,9 +67,13 @@ async function refreshSlots() {
     }
     if (request !== scheduleSerial) return;
     slot.replaceChildren(new Option('Selecciona un horario',''));
-    for (const item of data.horarios) slot.add(new Option(svDate.format(new Date(item.inicio)),item.id));
+    for (const item of data.horarios) {
+      const opcion = new Option(svDate.format(new Date(item.inicio)), item.id);
+      opcion.dataset.duracion = data.duracion;
+      slot.add(opcion);
+    }
     slot.disabled=!data.horarios.length;
-    el('slot-info').textContent=data.horarios.length ? 'Hora de El Salvador · ' + data.duracion + ' minutos.' : 'Los horarios están ocupados. Elige «Que me contacten» para coordinar otra fecha.';
+    el('slot-info').textContent=data.horarios.length ? 'Hora de El Salvador · ' + data.duracion + ' minutos.' : 'No hay horarios disponibles. Elige «Que me contacten» para coordinar otra fecha.';
   } catch (error) {
     if (request !== scheduleSerial) return;
     slot.replaceChildren(new Option('Horarios sin conexión',''));
@@ -135,6 +139,7 @@ form?.addEventListener('submit',async event=>{
   }
   const data={tipo:f.tipo.value,nombre:f.nombre.value,correo:f.correo.value,movil:f.movil.value,
     horario:f.tipo.value==='visita'?slot.value:null,autorizo:f.autorizo.checked,aviso:f.autorizo.value,empresa:f.empresa.value,origen,versionId:fichaPublica?.dataset.version};
+  if (fichaPublica && data.tipo === 'visita') data.duracion = Number(slot.selectedOptions[0].dataset.duracion);
   const fingerprint=JSON.stringify(data);
   if (!lastSubmission || fingerprint!==lastSubmission.fingerprint) lastSubmission={fingerprint,id:newId()};
   button.disabled=true; el('form-msg').textContent='Enviando…';

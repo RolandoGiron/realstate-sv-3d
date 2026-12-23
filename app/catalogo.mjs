@@ -103,7 +103,7 @@ export function paginaFicha(casa, visitas) {
     </section>` : ''}
     <section class="contacto-ficha" aria-labelledby="contactar-titulo">
       <h2 id="contactar-titulo">Contactar al anunciante</h2>
-      ${formularioContacto({ responsable: responsableConsentimientoCasa, visitas }, '', true, '/api/casas/' + casa.casaId + '/solicitudes')}
+      ${formularioContacto({ responsable: responsableConsentimientoCasa, visitas }, '', casa.agenda, '/api/casas/' + casa.casaId + '/solicitudes')}
     </section>
   </article>`, '<script type="module" src="/casa.js"></script>');
 }

@@ -26,10 +26,12 @@ test('agenda UTC compite por responsable y conserva reintentos por casa', { skip
     assert.ok(turno.id.endsWith('T09:00'));
     assert.ok(turno.inicio.endsWith('T15:00:00.000Z'));
     assert.equal((Date.parse(turno.fin)-Date.parse(turno.inicio))/60000,45);
-    const enviar = (c,d) => json(api(c),'POST',d);
-    const primera = solicitud({horario:turno.id,versionId:a.versionId});
+    const enviar = (casa,d) => json(api(casa),'POST',d, { ip: '203.0.113.' + ([a,b,c].indexOf(casa) + 20) });
+    const primera = solicitud({horario:turno.id,versionId:a.versionId,duracion:45});
     const segunda = {...primera, versionId:b.versionId};
     assert.equal((await enviar(a,{...primera,autorizo:false})).status,422);
+    assert.equal((await enviar(a,{...primera,versionId:undefined})).status,409);
+    assert.equal((await enviar(a,{...primera,duracion:60})).status,409);
     assert.equal((await enviar(a,{...primera,versionId:randomUUID()})).status,409);
     const resultados = await Promise.all([enviar(a,primera),enviar(b,segunda)]);
     assert.deepEqual(resultados.map(r => r.status).sort(),[201,409]);
@@ -46,16 +48,30 @@ test('agenda UTC compite por responsable y conserva reintentos por casa', { skip
     assert.equal(repetida.status,200);
     assert.deepEqual(await repetida.json(),{...recibo,repetida:true});
     assert.equal((await enviar(ganadora,{...datosGanadora,nombre:'Otro visitante'})).status,409);
+    assert.equal((await enviar(ganadora,{...datosGanadora,versionId:randomUUID()})).status,409);
     assert.equal((await enviar(c,{...primera,versionId:c.versionId})).status,201);
     await pool.query("UPDATE citas SET estado='cancelada',cancelada_en=now() WHERE consulta_id=$1",[recibo.referencia]);
     assert.ok((await horarios(perdedora)).some(h=>h.id===turno.id));
     assert.equal((await enviar(perdedora,datosPerdedora)).status,201);
+    const cancelada = { ...recibo, repetida: true, estado: 'cancelada' };
+    assert.deepEqual(await (await enviar(ganadora,datosGanadora)).json(), cancelada);
+    const pausa = await json(ruta(ganadora,'disponibilidad'),'POST',{accion:'pausar',motivo:'Pausa ficticia.'},
+      { headers:{cookie:ganadora.sesion.cookie,'x-csrf-token':ganadora.sesion.csrf} });
+    assert.equal(pausa.status,200);
+    const trasPausa = await enviar(ganadora,datosGanadora);
+    assert.equal(trasPausa.status,200);
+    assert.deepEqual(await trasPausa.json(),cancelada);
+    assert.equal((await enviar(ganadora,{...datosGanadora,solicitud:randomUUID()})).status,404);
     const {rows:[conteo]} = await pool.query(`SELECT count(*)::int n FROM consultas
       WHERE aviso=$1 AND fuente='prueba' AND campana='hito4'`,[consentVersion]);
     assert.equal(conteo.n,3);
-    const {alias} = await (await request('/api/casas/' + a.casaId)).json();
+    const {alias} = await (await request('/api/casas/' + perdedora.casaId)).json();
     const html = await (await request('/casas/' + alias)).text();
     assert.match(html,/id="lead"/);
     assert.doesNotMatch(html,/casa1@example.test/);
-    t.diagnostic('Consentimiento 422, versión distinta 409, mismo responsable 201 y 409, otro responsable 201, reintento 200, cancelación reabre 09:00 SV. Tres consultas con consentimiento y campaña.');
+    await pool.query("UPDATE solicitudes_revision SET condiciones=condiciones || '{\"medioMuestra\":true}'::jsonb WHERE version_id=$1",[c.versionId]);
+    assert.equal((await request(ruta(c,'horarios'))).status,404);
+    assert.equal((await enviar(c,{...primera,versionId:c.versionId})).status,404);
+    assert.equal((await enviar(c,{...primera,versionId:c.versionId,solicitud:randomUUID()})).status,404);
+    t.diagnostic('Consentimiento 422, versión y duración distintas 409, mismo responsable 201/409, otro responsable 201. Cancelación libera 09:00 SV y el recibo sigue cancelado tras la pausa. Muestra 404, incluso al reintentar. Tres consultas con consentimiento y campaña.');
   }));

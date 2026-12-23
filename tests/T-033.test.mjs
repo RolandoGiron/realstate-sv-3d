@@ -131,6 +131,8 @@ test('el enlace de una casa importada muestra los datos disponibles y sigue suje
       assert.equal(respuesta.status, 200);
       const html = await respuesta.text();
       assert.match(html, /<h1>Casa importada<\/h1>/);
+      assert.match(html, /id="lead"/);
+      assert.doesNotMatch(html, /Agendar visita/);
       assert.doesNotMatch(html, /<img|class="precio"/);
     }
     assert.ok(!(await (await request('/api/casas')).json()).casas.some(c => c.casaId === legado.id));

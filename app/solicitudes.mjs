@@ -6,6 +6,7 @@ import { PublicError, validateEntry } from './registro.mjs';
 
 const minutos = hora => Number(hora.slice(0, 2)) * 60 + Number(hora.slice(3));
 const horaLocal = instante => new Date(instante.getTime() - 6 * 3600000).toISOString().slice(0, 16);
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 async function horariosDisponibles(query, casa, visitas, ahora) {
   const { rows: [solicitud] } = await query(
@@ -30,46 +31,57 @@ async function horariosDisponibles(query, casa, visitas, ahora) {
 }
 
 export async function horariosCasa(query, casaId, visitas, ahora) {
-  const casa = await obtenerCasaPublica({ query }, casaId);
+  const casa = await obtenerCasaPublica({ query }, casaId, { ficha: true });
   return horariosDisponibles(query, casa, visitas, ahora);
 }
 
 function comprobante(fila, repetida) {
   return { referencia: fila.referencia, repetida, tipo: fila.tipo,
-    estado: fila.inicio ? 'reservada' : 'pendiente', horario: fila.inicio ? horaLocal(fila.inicio) : null,
+    estado: fila.estado ?? 'pendiente', horario: fila.inicio ? horaLocal(fila.inicio) : null,
     duracion: fila.inicio ? (fila.fin - fila.inicio) / 60000 : null };
 }
 
-async function recibida(query, casaId, solicitud, huella) {
+async function recibida(query, casaId, solicitud, huella, input) {
   const { rows: [fila] } = await query(`
-    SELECT c.id::text AS referencia, c.huella, c.tipo, t.inicio, t.fin
+    SELECT c.id::text AS referencia, c.huella, c.tipo, c.version_id::text, t.estado, t.inicio, t.fin
     FROM consultas c LEFT JOIN citas t ON t.consulta_id = c.id
-    WHERE c.casa_id = $1 AND c.solicitud = $2`, [casaId, solicitud]);
-  if (fila && fila.huella !== huella) throw new PublicError(409, 'La solicitud cambió. Inicia otra.');
-  return fila ? comprobante(fila, true) : null;
+    WHERE c.casa_id = $1 AND c.solicitud = $2 AND NOT starts_with(current_schema(), 'muestra_')
+      AND NOT EXISTS (SELECT 1 FROM solicitudes_revision s WHERE s.version_id = c.version_id
+                      AND s.condiciones->>'medioMuestra' IS NOT NULL)`, [casaId, solicitud]);
+  if (!fila) return null;
+  const recibo = comprobante(fila, true);
+  if (fila.huella !== huella || (input.versionId != null && input.versionId !== fila.version_id)
+    || (fila.tipo === 'visita' && (input.versionId !== fila.version_id || input.duracion !== recibo.duracion))) {
+    throw new PublicError(409, 'La solicitud cambió. Inicia otra.');
+  }
+  return recibo;
 }
 
 export async function registrarSolicitudCasa(query, casaId, input, visitas, ahora) {
-  // La lectura inicial valida el identificador. Estos bloqueos coordinan con suspensión y bajas.
-  await obtenerCasaPublica({ query }, casaId);
+  if (!uuid.test(casaId)) throw new PublicError(404, 'Casa no encontrada.');
+  // Los bloqueos coordinan con suspensión, aprobación y baja del anuncio.
   await query('SELECT cu.id FROM cuentas cu JOIN casas c ON c.cuenta_id = cu.id WHERE c.id = $1 FOR SHARE OF cu', [casaId]);
   await query('SELECT casa_id FROM anuncios WHERE casa_id = $1 FOR SHARE', [casaId]);
-  const casa = await obtenerCasaPublica({ query }, casaId);
   const entrada = validateEntry(input);
   const huella = createHash('sha256').update(JSON.stringify(entrada)).digest('hex');
-  if (entrada.tipo === 'visita') {
-    await query('SELECT id FROM responsables WHERE id = $1 FOR NO KEY UPDATE', [casa.responsableId]);
-  }
-  const previa = await recibida(query, casaId, entrada.solicitud, huella);
+  const anterior = () => recibida(query, casaId, entrada.solicitud, huella, input);
+  const previa = await anterior();
   if (previa) return previa;
-  if (input.versionId != null && input.versionId !== casa.versionId) {
-    throw new PublicError(409, 'La ficha cambió. Recarga la página para continuar.');
-  }
+  const casa = await obtenerCasaPublica({ query }, casaId, { ficha: true });
   let turno;
   if (entrada.tipo === 'visita') {
+    await query('SELECT id FROM responsables WHERE id = $1 FOR NO KEY UPDATE', [casa.responsableId]);
+    const reservada = await anterior();
+    if (reservada) return reservada;
+    if (input.versionId !== casa.versionId || input.duracion !== visitas.duracionMin) {
+      throw new PublicError(409, 'La ficha o la duración cambió. Consulta los horarios vigentes.');
+    }
     const { horarios } = await horariosDisponibles(query, casa, visitas, ahora);
     turno = horarios.find(slot => slot.id === entrada.horario);
     if (!turno) throw new PublicError(409, 'Ese horario ya no está disponible. Elige otro.');
+  }
+  if (input.versionId != null && input.versionId !== casa.versionId) {
+    throw new PublicError(409, 'La ficha cambió. Recarga la página para continuar.');
   }
   const { rows: [nueva] } = await query(`
     INSERT INTO consultas (solicitud,casa_id,version_id,responsable_id,huella,tipo,nombre,correo,movil,
@@ -80,12 +92,16 @@ export async function registrarSolicitudCasa(query, casaId, input, visitas, ahor
     entrada.correo, entrada.movil, consentText({ responsable: responsableConsentimientoCasa }), consentVersion,
     entrada.fuente, entrada.medio, entrada.campana, entrada.contenido, ahora
   ]);
-  if (!nueva) return recibida(query, casaId, entrada.solicitud, huella);
+  if (!nueva) {
+    const repetida = await anterior();
+    if (repetida) return repetida;
+    throw new PublicError(409, 'La solicitud cambió. Inicia otra.');
+  }
   if (turno) {
     try {
       const { rows: [cita] } = await query(`
         INSERT INTO citas (consulta_id,casa_id,responsable_id,inicio,fin,creado_en)
-        VALUES ($1,$2,$3,$4,$5,$6) RETURNING inicio,fin`,
+        VALUES ($1,$2,$3,$4,$5,$6) RETURNING estado,inicio,fin`,
       [nueva.referencia, casaId, casa.responsableId, turno.inicio, turno.fin, ahora]);
       return comprobante({ ...nueva, ...cita }, false);
     } catch (error) {

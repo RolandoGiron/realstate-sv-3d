@@ -102,8 +102,13 @@ const anunciosVisibles = `
         AND ve.estado = 'aprobada'
         AND ve.responsable_id IS NOT NULL
 `;
+const fichasVisibles = `
+        AND NOT starts_with(current_schema(), 'muestra_')
+        AND NOT EXISTS (SELECT 1 FROM solicitudes_revision s WHERE s.version_id = ve.id
+                        AND s.condiciones->>'medioMuestra' IS NOT NULL)
+`;
 
-export async function obtenerCasaPublica(primero, segundo) {
+export async function obtenerCasaPublica(primero, segundo, { ficha = false } = {}) {
   const { db, casaId, propio } = resolverArgumentos(primero, segundo);
   try {
     if (typeof casaId !== 'string' || !patronUuid.test(casaId)) {
@@ -125,7 +130,7 @@ export async function obtenerCasaPublica(primero, segundo) {
              ve.parqueos,
              ve.area_terreno_m2::text AS "areaTerreno",
              ve.area_construccion_m2::text AS "areaConstruccion"
-      ${anunciosVisibles} AND an.casa_id = $1::uuid
+      ${anunciosVisibles} ${ficha ? fichasVisibles : ''} AND an.casa_id = $1::uuid
     `, [casaId]);
     if (rows.length !== 1) throw new PublicError(404, 'Casa no encontrada.');
     const fila = rows[0];
@@ -787,10 +792,7 @@ const mediosPublicos = `
       ve.dormitorios, ve.banos, an.cuenta_id,
       EXISTS (SELECT 1 FROM decisiones_revision d
               WHERE d.version_id = ve.id AND d.decision = 'aprobar') AS "textoRevisado"
-    ${anunciosVisibles}
-      AND NOT starts_with(current_schema(), 'muestra_')
-      AND NOT EXISTS (SELECT 1 FROM solicitudes_revision s WHERE s.version_id = ve.id
-                      AND s.condiciones->>'medioMuestra' IS NOT NULL)
+    ${anunciosVisibles} ${fichasVisibles}
   ) c
   LEFT JOIN LATERAL (
     ${fotosVisibles} LIMIT 1
@@ -910,7 +912,9 @@ export async function obtenerFicha(db, alias) {
     const { rows: [detalle] } = await query(`
       SELECT c.operacion, c."importeCentavos", COALESCE(c.aprobada_en, c.actualizado_en) AS fecha,
         ARRAY(SELECT medio_id FROM (${fotosVisibles}) galeria) AS fotos,
-        video.salidas IS NOT NULL AS video, ${clavePortada} IS NOT NULL AS portada
+        video.salidas IS NOT NULL AS video, ${clavePortada} IS NOT NULL AS portada,
+        EXISTS (SELECT 1 FROM solicitudes_revision s WHERE s.version_id = c."versionId"
+                AND s.condiciones->'horarios' <> '[]'::jsonb) AS agenda
       ${mediosPublicos}
       WHERE c."casaId"=$1 AND c."versionId"=$2`,
       [casa.casaId, casa.versionId]);
@@ -918,7 +922,7 @@ export async function obtenerFicha(db, alias) {
     const fotos = detalle.fotos.map(id => `/api/casas/${casa.casaId}/fotos/${casa.versionId}/${id}`);
     const portada = fotos[0] ?? (detalle.portada ? `/api/casas/${casa.casaId}/portada/${casa.versionId}` : null);
     return { ...casa, operacion: detalle.operacion, importeCentavos: detalle.importeCentavos === null ? null : Number(detalle.importeCentavos),
-      fecha: detalle.fecha, fotos, portada, video: detalle.video };
+      fecha: detalle.fecha, fotos, portada, video: detalle.video, agenda: detalle.agenda };
   });
 }
 
