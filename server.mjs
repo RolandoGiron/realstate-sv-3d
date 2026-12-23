@@ -1,4 +1,5 @@
 import { bandejaCasa, cambiarSolicitud, avisarRetiro } from './app/bandeja.mjs';
+import { datosAmbientes, guardarAmbientes, leerAmbientes } from './app/ambientes.mjs';
 import { aplicarCambioPremium, consultarSolicitudesPremium, solicitarPremium,
   listarSolicitudesPremium, pedirCorreccionPremium } from './app/premium.mjs';
 import { horariosCasa, registrarSolicitudCasa } from './app/solicitudes.mjs';
@@ -59,7 +60,7 @@ function politicaCsp(r2) {
   ].join('; ');
 }
 
-const staticNames = new Map(['casa.css','casa.js','visor.js','proyeccion.js','mirada.js','visor-video.js','registro.js','cuenta.js','sesion.js','perfil.js','moneda.js','publicar.js','enviar.js','moderacion.js','galeria.js','carga-video.js','carga-reanudable.js','premium-panel.js'].map(f => ['/' + f, join(root,'public',f)]));
+const staticNames = new Map(['casa.css','casa.js','visor.js','proyeccion.js','mirada.js','visor-video.js','registro.js','cuenta.js','sesion.js','perfil.js','moneda.js','publicar.js','enviar.js','moderacion.js','galeria.js','carga-video.js','carga-reanudable.js','premium-panel.js','ambientes.js'].map(f => ['/' + f, join(root,'public',f)]));
 const mime = {'.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.png':'image/png'};
 const privateHeaders = {'Cache-Control':'no-store'};
 function json(res,status,data) {
@@ -334,7 +335,8 @@ export function createApp(settings = readSettings(), {
         if (!usuario) throw new PublicError(401, 'Inicia sesión para continuar.');
         if (!almacen) throw new PublicError(503, 'Los medios no están habilitados.');
         const salida = await obtenerPool().transaction(q => consultarVistaVideo(q, usuario, vistaVideo[1], vistaVideo[2]));
-        return await transmitirDerivado(req, res, almacen, salida.clave, vistaVideo[2] === 'guiado' ? 'video/mp4' : 'image/jpeg', esperaMedioMs);
+        return await transmitirDerivado(req, res, almacen, salida.clave,
+          ['guiado', 'esferico'].includes(vistaVideo[2]) ? 'video/mp4' : 'image/jpeg', esperaMedioMs);
       }
       if (req.method === 'GET' && path === '/api/medios') {
         const usuario = await usuarioDeSesion(req);
@@ -386,6 +388,24 @@ export function createApp(settings = readSettings(), {
             : consultarSolicitudesPremium(consulta, recurso, clock());
         });
         return json(res, escritura && !resultado.repetida ? 201 : 200, resultado);
+      }
+      const rutaAmbientes = /^\/api\/casas\/([^/]+)\/versiones\/([^/]+)\/ambientes$/.exec(path);
+      if (rutaAmbientes && ['GET', 'PUT'].includes(req.method)) {
+        const usuario = await usuarioDeSesion(req);
+        const guardar = req.method === 'PUT';
+        if (!usuario) throw new PublicError(401, 'Inicia sesión para continuar.');
+        if (guardar && (!origenPermitido(req, { requerido: true }) || !csrfValido(req, tokenSesionDeSolicitud(req)))) {
+          throw new PublicError(403, 'Confirma la edición desde el borrador.');
+        }
+        const input = guardar ? await body(req, 128 * 1024) : null;
+        const resultado = await obtenerPool().transaction(async consulta => {
+          if (!guardar) await consulta('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+          const recurso = await autorizarCasa(usuario, rutaAmbientes[1], 'editar',
+            { consulta, bloquear: guardar ? 'actualizar' : false });
+          return guardar ? guardarAmbientes(consulta, recurso, rutaAmbientes[2], input, clock())
+            : datosAmbientes(consulta, recurso, rutaAmbientes[2]);
+        });
+        return json(res, 200, resultado);
       }
       if (req.method === 'GET' || req.method === 'HEAD') {
         if (path === '/api/casas' || path === '/catalogo' || (path === '/' && !house.demostracion)) {
@@ -504,7 +524,7 @@ export function createApp(settings = readSettings(), {
           const datos = await obtenerPool().transaction(async q => {
             const recurso = await autorizarCasa(usuario, rutaPrevia[1], 'leer', { consulta: q });
             return { ...await datosPrevia(q, recurso), fotos: await leerGaleria(q, recurso.versionId, recurso.casaId),
-              videos: await listarVideos(q, usuario, recurso.casaId) };
+              videos: await listarVideos(q, usuario, recurso.casaId), ...await leerAmbientes(q, recurso.versionId) };
           });
           res.writeHead(200, { ...privateHeaders, 'Content-Type': 'text/html; charset=utf-8', 'X-Robots-Tag': 'noindex' });
           return res.end(req.method === 'HEAD' ? undefined : previsualizarPage({

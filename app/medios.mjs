@@ -101,11 +101,20 @@ export async function consultarVistaVideo(q, usuario, id, nombre) {
   if (!idValidoParaVista(id, nombre)) throw new PublicError(404, 'Vista no encontrada.');
   const { rows: [medio] } = await q("SELECT * FROM medios WHERE id = $1 AND estado = 'cargado'", [id]);
   if (!medio) throw new PublicError(404, 'Vista no encontrada.');
-  if (medio.cuenta_id === usuario.cuentaId) {
+  if (nombre === 'esferico') {
+    if (medio.cuenta_id !== usuario.cuentaId || medio.tipo !== 'video360' || medio.limpiado_en) {
+      throw new PublicError(404, 'Vista no encontrada.');
+    }
+    const recurso = await autorizarCasa(usuario, medio.casa_id, 'editar', { consulta: q });
+    if (recurso.versionId !== medio.version_id || recurso.version?.estado !== 'borrador') {
+      throw new PublicError(404, 'Vista no encontrada.');
+    }
+  } else if (medio.cuenta_id === usuario.cuentaId) {
     await autorizarCasa(usuario, medio.casa_id, 'leer', { consulta: q });
   } else await medioEnviado(q, usuario, medio);
   const { rows: [trabajo] } = await q(
-    "SELECT resultado FROM trabajos_medios WHERE medio_id = $1 AND estado IN ('listo','requiere_revision')", [id]
+    "SELECT resultado FROM trabajos_medios WHERE medio_id = $1 AND estado IN ('listo','requiere_revision') AND ($2 <> 'esferico' OR estado = 'listo')",
+    [id, nombre]
   );
   const salida = trabajo?.resultado?.salidas?.[nombre];
   if (!salida) throw new PublicError(404, 'Vista no encontrada.');
@@ -113,7 +122,7 @@ export async function consultarVistaVideo(q, usuario, id, nombre) {
 }
 
 function idValidoParaVista(id, nombre) {
-  return uuid.test(id) && ['portada','guiado','orientacion','costura'].includes(nombre);
+  return uuid.test(id) && ['portada','guiado','orientacion','costura','esferico'].includes(nombre);
 }
 
 export async function operarMedio(q, almacen, usuario, id, accion, input, ahora) {

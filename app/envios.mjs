@@ -1,6 +1,7 @@
 import { PublicError } from './registro.mjs';
 import { obtenerBorradorCasa, validarCasa } from './propiedades.mjs';
 import { esCorreoValido } from './cuentas.mjs';
+import { verificarAmbientesDelEnvio } from './ambientes.mjs';
 
 export async function datosPrevia(q, recurso) {
   const borrador = await obtenerBorradorCasa(q, recurso);
@@ -71,6 +72,7 @@ export async function enviarRevision(q, recurso, input, { ahora, medioMuestra })
     throw new PublicError(422, 'Espera a que el video termine o retíralo antes de enviar.');
   }
   if (!medioMuestra && !fotos.length && !videos.length) throw new PublicError(422, 'Faltan medios listos para revisar.');
+  await verificarAmbientesDelEnvio(q, recurso);
   const horarios = validarHorarios(input.horarios);
   const contacto = typeof input.contacto === 'string' ? input.contacto.trim().toLowerCase() : '';
   if (!esCorreoValido(contacto)) throw new PublicError(422, 'Indica un correo válido de contacto.');

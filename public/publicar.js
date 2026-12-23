@@ -160,6 +160,9 @@ async function leerJson(respuesta) {
 
 if (form && mensaje) {
   const borrador = form.dataset?.borrador ? JSON.parse(form.dataset.borrador) : null;
+  window.addEventListener('borrador-revision', evento => {
+    if (borrador && evento.detail.versionId === borrador.versionId) borrador.revision = evento.detail.revision;
+  });
   const capturar = () => Object.fromEntries(CAMPOS.map(campo => [campo, entradaDe(campo)]));
   if (borrador) aplicarValores(borrador);
   actualizarPrevia();
@@ -207,6 +210,9 @@ if (form && mensaje) {
       }
       if (borrador) {
         borrador.revision = resultado.revision;
+        window.dispatchEvent(new CustomEvent('borrador-revision', {
+          detail: { versionId: borrador.versionId, revision: resultado.revision }
+        }));
         guardados = entradas;
       } else {
         form.reset();

@@ -364,7 +364,8 @@ export function publicarPage({ house, origin, usuario, csrfToken = '', borrador 
 <title>${preview}Publicar una casa · Casa Abierta</title>
 <meta name="description" content="Formulario privado para anunciar una casa en venta o alquiler en Casa Abierta.">
 <meta name="robots" content="noindex,nofollow">
-<link rel="stylesheet" href="/casa.css"><script type="module" src="/publicar.js"></script><script type="module" src="/galeria.js"></script><script type="module" src="/carga-video.js"></script></head><body>
+<link rel="stylesheet" href="/casa.css"><script type="module" src="/publicar.js"></script><script type="module" src="/galeria.js"></script><script type="module" src="/carga-video.js"></script>
+${borrador ? '<script type="module" src="/ambientes.js"></script>' : ''}</head><body>
 <a class="skip" href="#publicar-formulario">Ir al formulario de publicación</a>
 <header><div class="wrap top"><a class="brand" href="/"><i class="brand-mark" aria-hidden="true"></i>Casa Abierta</a>
 <nav aria-label="Navegación"><a href="/">Inicio</a><a href="/mis-propiedades">Mis propiedades</a><a href="/publicar" aria-current="page">Publicar</a></nav></div></header>
@@ -416,6 +417,7 @@ ${borrador ? `<section id="galeria-fotos" data-casa="${esc(borrador.casaId)}"
 <p id="video-estado" role="status" aria-live="polite"></p>
 <progress id="video-progreso" value="0" max="1" aria-label="Bytes transferidos" hidden></progress>
 <div id="video-acciones"></div><div id="video-vista"></div></section>` : ''}</section>
+${borrador ? editarAmbientes(borrador, csrfToken) : ''}
 <section class="card" aria-labelledby="titulo-previa"><h3 id="titulo-previa">Vista previa del anuncio</h3>
 <p class="kicker" id="previa-operacion">${esc(etiquetaOperacion(inicial))}</p>
 <p class="precio" id="previa-importe">—</p>
@@ -428,6 +430,37 @@ ${borrador ? `<section id="galeria-fotos" data-casa="${esc(borrador.casaId)}"
 </div>
 </div></main><footer class="wrap"><span class="brand">Casa Abierta</span><span>${esc(origin)} · Publicar una casa</span></footer>
 </body></html>`;
+}
+
+function editarAmbientes(borrador, csrfToken) {
+  const ruta = '/api/casas/' + encodeURIComponent(borrador.casaId)
+    + '/versiones/' + encodeURIComponent(borrador.versionId) + '/ambientes';
+  return `<section class="card" id="ambientes">
+  <h3>Ambientes del recorrido 360°</h3>
+  <p>Marca el tiempo y la orientación inicial de cada ambiente. Puedes enlazarlo con otros ambientes de este borrador.</p>
+  <button class="button light" type="button" data-actualizar-escenas>Actualizar videos listos</button>
+  <video data-previsualizar-escena aria-label="Vista privada del video 360°" controls playsinline preload="metadata" hidden></video>
+  <form data-editor-ambientes action="${esc(ruta)}" data-version="${esc(borrador.versionId)}" data-csrf="${esc(csrfToken)}">
+    <div data-lista-ambientes></div>
+    <button class="button light" type="button" data-agregar-ambiente disabled>Añadir ambiente</button>
+    <button class="button primary" type="submit" disabled>Guardar ambientes</button>
+    <p role="status"></p>
+  </form>
+  <template data-plantilla-ambiente><fieldset class="grupo">
+    <legend>Ambiente</legend>
+    <label class="field">Nombre<input name="nombre" required minlength="2" maxlength="80"></label>
+    <label class="field">Video 360°<select name="recursoId" required></select></label>
+    <div class="controles-360">
+      <button type="button" data-ver-escena>Ver video</button>
+      <button type="button" data-marcar-tiempo>Marcar tiempo actual</button>
+    </div>
+    <label class="field">Tiempo (ms)<input name="tiempoMs" type="number" min="0" step="1" required></label>
+    <label class="field">Rumbo (°)<input name="rumbo" type="number" min="-180" max="180" step="0.1" required></label>
+    <label class="field">Inclinación (°)<input name="inclinacion" type="number" min="-84" max="84" step="0.1" required></label>
+    <label class="field">Enlazar con<select name="destinos" multiple></select></label>
+    <button type="button" data-quitar-ambiente>Quitar ambiente</button>
+  </fieldset></template>
+  </section>`;
 }
 
 function cuentaPage({title, kicker, heading, copy, form, origin}) {
@@ -565,7 +598,7 @@ ${formularioContacto(house, privacy)}
 </body></html>`;
 }
 
-export function previsualizarPage({ borrador, responsables, medio, fotos = [], videos = [], csrfToken }) {
+export function previsualizarPage({ borrador, responsables, medio, fotos = [], videos = [], ambientes = [], csrfToken }) {
   const id = encodeURIComponent(borrador.casaId);
   const dias = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
   const horarios = Array.from({ length: 4 }, (_, i) => `<fieldset><legend>Horario ${i + 1}</legend>
@@ -589,6 +622,8 @@ ${fotos.length ? `<section><h2>Fotos del borrador</h2><ul>${fotos.map(foto =>
 ${videos.map(fila => fila.vista?.guiado
   ? `<video src="${esc(fila.vista.guiado)}" controls playsinline preload="metadata"></video>`
   : `<p>${esc(fila.nombre)} · ${fila.procesamiento === 'requiere_revision' ? 'Proyección pendiente de revisión' : 'Procesamiento pendiente'}</p>`).join('')}
+${ambientes.length ? `<section><h2>Ambientes del borrador</h2><ul>${ambientes.map(ambiente =>
+  `<li>${esc(ambiente.nombre)} · ${esc(ambiente.tiempoMs / 1000)} s · rumbo ${esc(ambiente.rumbo)}° · inclinación ${esc(ambiente.inclinacion)}°</li>`).join('')}</ul></section>` : ''}
 <section class="card"><h2>Enviar a revisión</h2>
 <form id="enviar-revision" method="post" action="/api/casas/${id}/enviar"
   data-version="${esc(borrador.versionId)}" data-revision="${esc(borrador.revision)}" data-csrf="${esc(csrfToken)}">
