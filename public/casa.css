@@ -70,3 +70,5 @@ header{background:var(--cream)}.top{display:flex;align-items:center;justify-cont
 .contacto-ficha { margin-top: 28px }
 .contacto-ficha h2 { margin-bottom: 16px; font-size: clamp(1.55rem,4vw,2.4rem) }
 .contacto-ficha .card { max-width: 640px }
+
+#premium video { display: block; max-width: 100%; }

@@ -212,11 +212,16 @@ function datosOperacion(actor, casaId, input) {
     || (accion === 'revocar' && (input.venceEn != null || input.versionId != null))) {
     throw new PublicError(422, 'Las fechas o la versión no corresponden a esta acción.');
   }
+  if (input.solicitudId != null && (accion !== 'activar'
+    || typeof input.solicitudId !== 'string' || !patronUuid.test(input.solicitudId))) {
+    throw new PublicError(422, 'Indica una referencia de solicitud válida para activar Premium.');
+  }
   return {
     casaId: casaId.toLowerCase(), actorId: actor.cuentaId, accion, motivo, referencia,
     versionId: versionId || null,
     inicio: accion === 'activar' ? fechaOperacion(input.inicio) : null,
-    venceEn: accion === 'revocar' ? null : fechaOperacion(input.venceEn)
+    venceEn: accion === 'revocar' ? null : fechaOperacion(input.venceEn),
+    ...(input.solicitudId != null && { solicitudId: input.solicitudId.toLowerCase() })
   };
 }
 
@@ -265,6 +270,12 @@ export async function aplicarCambioPremium(consulta, { actor, casaId, input, rel
     if (acceso.versionId !== datos.versionId) throw new PublicError(409, 'La versión publicada cambió.');
     if (!acceso.derivados.esferico) throw new PublicError(422, 'La casa requiere un video 360° aprobado y compatible.');
   }
+  if (datos.solicitudId) {
+    const { rows: [solicitud] } = await consulta(`SELECT id FROM solicitudes_premium
+      WHERE id=$1 AND casa_id=$2 AND version_id=$3 AND estado='pendiente' FOR UPDATE`,
+    [datos.solicitudId, datos.casaId, datos.versionId]);
+    if (!solicitud) throw new PublicError(409, 'La solicitud de Premium ya cambió o corresponde a otra versión.');
+  }
 
   const inicio = accion === 'activar' ? datos.inicio : actual?.inicio;
   const vence = accion === 'revocar' ? actual?.venceEn : datos.venceEn;
@@ -295,5 +306,83 @@ export async function aplicarCambioPremium(consulta, { actor, casaId, input, rel
       revocado_en=EXCLUDED.revocado_en, actor_id=EXCLUDED.actor_id, motivo=EXCLUDED.motivo,
       referencia=EXCLUDED.referencia, actualizado_en=EXCLUDED.actualizado_en
   `, [datos.casaId, inicio, vence, revocado, datos.actorId, datos.motivo, datos.referencia, ahora]);
+  if (accion === 'activar') {
+    await consulta(`UPDATE solicitudes_premium SET estado='aprobada', actor_id=$3, motivo=$4, decidida_en=$5
+      WHERE casa_id=$1 AND version_id=$2 AND estado='pendiente'`,
+    [datos.casaId, datos.versionId, datos.actorId, datos.motivo, ahora]);
+  }
   return reciboOperacion(operacion, false);
+}
+
+const datosSolicitud = `id::text AS referencia, version_id::text AS "versionId", estado,
+  motivo, enviada_en AS "enviadaEn", decidida_en AS "decididaEn"`;
+
+async function solicitudAbierta(consulta, casaId, versionId) {
+  const { rows: [fila] } = await consulta(`SELECT ${datosSolicitud} FROM solicitudes_premium
+    WHERE casa_id=$1 AND version_id=$2 AND estado='pendiente'`, [casaId, versionId]);
+  return fila;
+}
+
+export async function consultarSolicitudesPremium(consulta, recurso, ahora) {
+  let acceso;
+  try {
+    acceso = await resolverAcceso(recurso.casaId, ahora, consulta);
+  } catch (error) {
+    if (!(error instanceof PublicError) || error.status !== 404) throw error;
+  }
+  const { rows: solicitudes } = await consulta(`
+    SELECT ${datosSolicitud} FROM solicitudes_premium WHERE casa_id=$1
+    ORDER BY (estado='pendiente' AND version_id=$2) DESC NULLS LAST, enviada_en DESC, id DESC LIMIT 10
+  `, [recurso.casaId, acceso?.versionId ?? null]);
+  const versionId = acceso?.versionId ?? null;
+  const compatible = acceso?.derivados.esferico === true;
+  const pendiente = solicitudes.some(fila => fila.estado === 'pendiente' && fila.versionId === versionId);
+  const vigencia = acceso?.vigencia?.estado ?? null;
+  const recorrido = `/api/casas/${recurso.casaId}/recorrido/${versionId}`;
+  return { casaId: recurso.casaId, versionId, compatible, pendiente, vigencia, solicitudes,
+    guia: acceso?.derivados.guiado ? recorrido + '/guiado' : null,
+    portada: acceso?.derivados.portada ? recorrido + '/portada' : null,
+    puedeSolicitar: compatible && !pendiente && !['vigente', 'futura'].includes(vigencia) };
+}
+
+export async function solicitarPremium(consulta, recurso, input, ahora) {
+  const acceso = await resolverAcceso(recurso.casaId, ahora, consulta);
+  const { casaId, versionId } = acceso;
+  if (input?.versionId !== versionId) throw new PublicError(409, 'La versión publicada cambió.');
+  const abierta = await solicitudAbierta(consulta, casaId, versionId);
+  if (abierta) return { ...abierta, repetida: true };
+  if (!acceso.derivados.esferico) throw new PublicError(422, 'Publica una versión con un video 360° aprobado.');
+  if (['vigente', 'futura'].includes(acceso.vigencia?.estado)) {
+    throw new PublicError(409, 'Esta casa ya tiene Premium activo o programado.');
+  }
+  const { rows: [nueva] } = await consulta(`
+    INSERT INTO solicitudes_premium(casa_id,version_id,enviada_en) VALUES($1,$2,$3)
+    ON CONFLICT (casa_id,version_id) WHERE estado='pendiente' DO NOTHING
+    RETURNING ${datosSolicitud}
+  `, [casaId, versionId, ahora]);
+  return nueva ? { ...nueva, repetida: false }
+    : { ...await solicitudAbierta(consulta, casaId, versionId), repetida: true };
+}
+
+export async function listarSolicitudesPremium(db) {
+  const { rows } = await db.query(`
+    SELECT s.id::text AS referencia, s.casa_id::text AS "casaId", s.version_id::text AS "versionId",
+           v.titulo, a.alias, (a.disponible AND a.version_aprobada_id=s.version_id AND c.estado='activa') AS actual
+    FROM solicitudes_premium s JOIN versiones_anuncio v ON v.id=s.version_id
+    JOIN anuncios a ON a.casa_id=s.casa_id JOIN cuentas c ON c.id=a.cuenta_id
+    WHERE s.estado='pendiente' ORDER BY s.enviada_en, s.id LIMIT 50
+  `);
+  return rows;
+}
+
+export async function pedirCorreccionPremium(consulta, { casaId, solicitudId, actor, input, ahora }) {
+  if (!patronUuid.test(casaId) || !patronUuid.test(solicitudId)) throw new PublicError(404, 'Solicitud no encontrada.');
+  const motivo = typeof input?.motivo === 'string' ? input.motivo.trim() : '';
+  if (motivo.length < 5 || motivo.length > 500) throw new PublicError(422, 'Escribe un motivo de 5 a 500 caracteres.');
+  const { rows: [fila] } = await consulta(`
+    UPDATE solicitudes_premium SET estado='corregir', motivo=$3, actor_id=$4, decidida_en=$5
+    WHERE id=$1 AND casa_id=$2 AND estado='pendiente' RETURNING ${datosSolicitud}
+  `, [solicitudId, casaId, motivo, actor.cuentaId, ahora]);
+  if (!fila) throw new PublicError(404, 'Solicitud pendiente no encontrada.');
+  return fila;
 }

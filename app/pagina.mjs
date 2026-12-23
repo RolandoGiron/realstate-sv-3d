@@ -85,14 +85,15 @@ export function panelPage({house, origin, usuario}) {
 </body></html>`;
 }
 
-export function adminPage({house, origin, usuario, cola, metricas, csrfToken}) {
+export function adminPage({house, origin, usuario, cola, metricas, solicitudesPremium = [], csrfToken}) {
   const preview = house.demostracion ? 'Demostración · ' : '';
   return `<!doctype html><html lang="es-SV"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${preview}Administración · Casa Abierta</title>
 <meta name="description" content="Panel administrativo privado de Casa Abierta.">
 <meta name="robots" content="noindex,nofollow">
-<link rel="stylesheet" href="/casa.css"><script type="module" src="/moderacion.js"></script></head><body>
+<link rel="stylesheet" href="/casa.css"><script type="module" src="/moderacion.js"></script>
+<script type="module" src="/premium-panel.js"></script></head><body>
 <a class="skip" href="#admin">Ir a administración</a>
 <header><div class="wrap top"><a class="brand" href="/"><i class="brand-mark" aria-hidden="true"></i>Casa Abierta</a>
 <nav aria-label="Navegación"><a href="/">Inicio</a><a href="/admin" aria-current="page">Administración</a></nav></div></header>
@@ -107,6 +108,7 @@ ${cola.pendientes.length ? `<ul>${cola.pendientes.map(item =>
 <section><h3>Consumo de medios</h3>
 <p>Reservados: ${esc(metricas.reservados)} bytes · Originales: ${esc(metricas.originales)} bytes · Derivados: ${esc(metricas.derivados)} bytes.</p>
 <ul>${metricas.trabajos.map(f => `<li>${esc(f.estado)}: ${esc(f.total)} · antigüedad máxima ${esc(f.antiguedad)} s</li>`).join('')}</ul></section>
+${colaPremium(solicitudesPremium, csrfToken)}
 <h3>Reportes</h3>
 ${cola.reportes.length ? cola.reportes.map(reporte => `<form data-moderar method="post"
   action="/api/admin/reportes/${encodeURIComponent(reporte.id)}/atender" data-csrf="${esc(csrfToken)}">
@@ -118,6 +120,30 @@ ${cola.reportes.length ? cola.reportes.map(reporte => `<form data-moderar method
 <p><a href="/">Volver a la portada</a></p></div>
 </div></main><footer class="wrap"><span class="brand">Casa Abierta</span><span>${esc(origin)} · Administración</span></footer>
 </body></html>`;
+}
+
+function colaPremium(solicitudes, csrfToken) {
+  return `<section aria-labelledby="titulo-cola-premium"><h3 id="titulo-cola-premium">Solicitudes Premium</h3>
+    ${solicitudes.length ? solicitudes.map(fila => {
+      const ruta = '/api/admin/casas/' + encodeURIComponent(fila.casaId);
+      return `<article><h4>${esc(fila.titulo)}</h4>
+      ${fila.actual ? `<p><a href="/casas/${esc(fila.alias)}">Abrir ficha publicada</a></p>
+      <form data-premium data-referencia data-csrf="${esc(csrfToken)}" method="post" action="${ruta}/premium">
+        <input type="hidden" name="accion" value="activar">
+        <input type="hidden" name="versionId" value="${esc(fila.versionId)}">
+        <input type="hidden" name="solicitudId" value="${esc(fila.referencia)}">
+        <p>Las fechas usan la zona horaria de este equipo.</p>
+        <label class="field">Inicio<input type="datetime-local" name="inicio" required></label>
+        <label class="field">Vencimiento<input type="datetime-local" name="venceEn" required></label>
+        <label class="field">Motivo<textarea name="motivo" minlength="5" maxlength="500" required></textarea></label>
+        <button type="submit">Activar Premium</button><p role="status"></p>
+      </form>` : '<p>La versión de esta solicitud ya no está publicada.</p>'}
+      <form data-premium data-csrf="${esc(csrfToken)}" method="post" action="${ruta}/solicitudes-premium/${esc(fila.referencia)}/corregir">
+        <label class="field">Qué debe corregir el anunciante<textarea name="motivo" minlength="5" maxlength="500" required></textarea></label>
+        <button type="submit">Pedir corrección</button><p role="status"></p>
+      </form></article>`;
+    }).join('') : '<p>No hay solicitudes Premium pendientes.</p>'}
+  </section>`;
 }
 
 const ETIQUETA_PERFIL = { propietario: 'Propietario', corredor: 'Corredor', inmobiliaria: 'Inmobiliaria' };
@@ -203,7 +229,35 @@ function bandejaPrivada(bandeja, csrfToken) {
   </section>`;
 }
 
-export function misPropiedadesPage({house, origin, usuario, perfil, inventario, bandeja, csrfToken}) {
+function panelPremium(premium, csrfToken) {
+  const estados = { pendiente: 'En revisión', aprobada: 'Aprobada', corregir: 'Requiere cambios' };
+  const { casas, casaId, versionId, compatible, guia, portada, solicitudes, puedeSolicitar, vigencia } = premium;
+  return `<section class="card" id="premium" aria-labelledby="titulo-premium">
+    <h3 id="titulo-premium">Premium por casa</h3>
+    <p>Necesitas una versión publicada con video 360° aprobado. Enviar la solicitud es gratuito.</p>
+    <form method="get" action="/mis-propiedades#premium">
+      <label class="field">Casa para Premium<select name="premiumCasa">${casas.map(casa =>
+        `<option value="${esc(casa.id)}"${casa.id === casaId ? ' selected' : ''}>${esc(casa.titulo)}</option>`).join('')}</select></label>
+      <button class="button light" type="submit">Ver recorrido y solicitudes</button>
+    </form>
+    ${guia ? `<p>Vista previa del recorrido aprobado</p>
+      <video aria-label="Recorrido aprobado" width="320" controls playsinline preload="none"
+        ${portada ? `poster="${esc(portada)}"` : ''} src="${esc(guia)}"></video>` : ''}
+    ${compatible ? '' : '<p>Esta casa todavía necesita un video 360° aprobado.</p>'}
+    ${vigencia === 'vigente' ? '<p>Premium está activo para esta casa.</p>' : ''}
+    ${vigencia === 'futura' ? '<p>Premium está programado para esta casa.</p>' : ''}
+    ${solicitudes.length ? `<ul>${solicitudes.map(fila => `<li>
+      <strong>${estados[fila.estado]}</strong> · Ref. ${esc(fila.referencia.slice(0, 8))}
+      ${fila.motivo ? `<p>${esc(fila.motivo)}</p>` : ''}</li>`).join('')}</ul>` : ''}
+    ${puedeSolicitar ? `<form data-premium data-csrf="${esc(csrfToken)}"
+      method="post" action="/api/casas/${esc(casaId)}/solicitudes-premium">
+      <input type="hidden" name="versionId" value="${esc(versionId)}">
+      <button class="button primary" type="submit">Solicitar Premium</button><p role="status"></p>
+    </form>` : ''}
+  </section>`;
+}
+
+export function misPropiedadesPage({house, origin, usuario, perfil, inventario, bandeja, premium, csrfToken}) {
   const preview = house.demostracion ? 'Demostración · ' : '';
   const publico = perfil?.publico ?? {};
   const privado = perfil?.privado ?? {};
@@ -225,7 +279,8 @@ export function misPropiedadesPage({house, origin, usuario, perfil, inventario, 
 <title>${preview}Mis propiedades · Casa Abierta</title>
 <meta name="description" content="Panel privado del anunciante en Casa Abierta.">
 <meta name="robots" content="noindex,nofollow">
-<link rel="stylesheet" href="/casa.css"><script type="module" src="/perfil.js"></script><script type="module" src="/moderacion.js"></script></head><body>
+<link rel="stylesheet" href="/casa.css"><script type="module" src="/perfil.js"></script><script type="module" src="/moderacion.js"></script>
+<script type="module" src="/premium-panel.js"></script></head><body>
 <a class="skip" href="#perfil">Ir a tu perfil</a>
 <header><div class="wrap top"><a class="brand" href="/"><i class="brand-mark" aria-hidden="true"></i>Casa Abierta</a>
 <nav aria-label="Navegación"><a href="/">Inicio</a><a href="/mis-propiedades" aria-current="page">Mis propiedades</a></nav></div></header>
@@ -259,6 +314,7 @@ ${campoPerfil({ id: 'contactoMovil', etiqueta: 'Móvil de contacto', ayuda: 'Opc
 ${inventarioPrivado(inventario, csrfToken)}
 <p><a href="/publicar">Publicar una casa</a></p></section>
 ${bandeja ? bandejaPrivada(bandeja, csrfToken) : ''}
+${premium ? panelPremium(premium, csrfToken) : ''}
 </div>
 </div></main><footer class="wrap"><span class="brand">Casa Abierta</span><span>${esc(origin)} · Panel del anunciante</span></footer>
 </body></html>`;

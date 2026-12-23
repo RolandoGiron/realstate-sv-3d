@@ -1,5 +1,6 @@
 import { bandejaCasa, cambiarSolicitud, avisarRetiro } from './app/bandeja.mjs';
-import { aplicarCambioPremium } from './app/premium.mjs';
+import { aplicarCambioPremium, consultarSolicitudesPremium, solicitarPremium,
+  listarSolicitudesPremium, pedirCorreccionPremium } from './app/premium.mjs';
 import { horariosCasa, registrarSolicitudCasa } from './app/solicitudes.mjs';
 import { consultarRecorrido } from './app/recorrido.mjs';
 import { paginaCatalogo, paginaFicha } from './app/catalogo.mjs';
@@ -58,7 +59,7 @@ function politicaCsp(r2) {
   ].join('; ');
 }
 
-const staticNames = new Map(['casa.css','casa.js','visor.js','registro.js','cuenta.js','sesion.js','perfil.js','moneda.js','publicar.js','enviar.js','moderacion.js','galeria.js','carga-video.js','carga-reanudable.js'].map(f => ['/' + f, join(root,'public',f)]));
+const staticNames = new Map(['casa.css','casa.js','visor.js','registro.js','cuenta.js','sesion.js','perfil.js','moneda.js','publicar.js','enviar.js','moderacion.js','galeria.js','carga-video.js','carga-reanudable.js','premium-panel.js'].map(f => ['/' + f, join(root,'public',f)]));
 const mime = {'.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.png':'image/png'};
 const privateHeaders = {'Cache-Control':'no-store'};
 function json(res,status,data) {
@@ -260,6 +261,17 @@ export function createApp(settings = readSettings(), {
           });
           return json(res, 200, resultado);
         }
+        const correccionPremium = /^\/api\/admin\/casas\/([^/]+)\/solicitudes-premium\/([^/]+)\/corregir$/.exec(path);
+        if (req.method === 'POST' && correccionPremium) {
+          const input = await body(req);
+          const resultado = await obtenerPool().transaction(async consulta => {
+            const actor = await autorizarAdministrador(usuario, { consulta, bloquear: true });
+            return pedirCorreccionPremium(consulta, {
+              casaId: correccionPremium[1], solicitudId: correccionPremium[2], actor, input, ahora: clock()
+            });
+          });
+          return json(res, 200, resultado);
+        }
         const decision = /^\/api\/admin\/revisiones\/([^/]+)\/decision$/.exec(path);
         const reporte = /^\/api\/admin\/reportes\/([^/]+)\/atender$/.exec(path);
         if (req.method === 'POST' && (decision || reporte)) {
@@ -282,7 +294,8 @@ export function createApp(settings = readSettings(), {
         const csrfToken = tokenCsrfDeSolicitud(req);
         const documento = detalle
           ? revisionPage({ revision: await leerRevision(obtenerPool(), detalle[1]), csrfToken })
-          : adminPage({ ...settings, usuario: admin, cola: await colaModeracion(obtenerPool()), metricas: await metricasMedios(obtenerPool()), csrfToken });
+          : adminPage({ ...settings, usuario: admin, cola: await colaModeracion(obtenerPool()), metricas: await metricasMedios(obtenerPool()),
+            solicitudesPremium: await listarSolicitudesPremium(obtenerPool()), csrfToken });
         res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
         return res.end(req.method === 'HEAD' ? undefined : documento);
       }
@@ -355,6 +368,24 @@ export function createApp(settings = readSettings(), {
           if (error instanceof ErrorAlmacenamiento) throw new PublicError(502, 'No se pudo confirmar la operación en el almacenamiento.');
           throw error;
         }
+      }
+      const solicitudesPremium = /^\/api\/casas\/([^/]+)\/solicitudes-premium$/.exec(path);
+      if (solicitudesPremium && ['GET', 'HEAD', 'POST'].includes(req.method)) {
+        const usuario = await usuarioDeSesion(req);
+        const escritura = req.method === 'POST';
+        if (!usuario) throw new PublicError(401, 'Inicia sesión para continuar.');
+        if (escritura && (!origenPermitido(req, { requerido: true }) || !csrfValido(req, tokenSesionDeSolicitud(req)))) {
+          throw new PublicError(403, 'Confirma la solicitud desde tu panel.');
+        }
+        const entrada = escritura ? await body(req) : null;
+        const resultado = await obtenerPool().transaction(async consulta => {
+          if (!escritura) await consulta('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+          const recurso = await autorizarCasa(usuario, solicitudesPremium[1], 'leer',
+            { consulta, bloquear: escritura ? 'actualizar' : false });
+          return escritura ? solicitarPremium(consulta, recurso, entrada, clock())
+            : consultarSolicitudesPremium(consulta, recurso, clock());
+        });
+        return json(res, escritura && !resultado.repetida ? 201 : 200, resultado);
       }
       if (req.method === 'GET' || req.method === 'HEAD') {
         if (path === '/api/casas' || path === '/catalogo' || (path === '/' && !house.demostracion)) {
@@ -442,23 +473,27 @@ export function createApp(settings = readSettings(), {
           const paginas = url.searchParams.getAll('pagina');
           if (paginas.length > 1) throw new PublicError(400, 'Indica una sola página.');
           const inventario = await listarMisPropiedades(obtenerPool(), cuenta.cuentaId, paginas[0]);
-          const bandeja = await obtenerPool().transaction(async query => {
+          const panel = await obtenerPool().transaction(async query => {
             await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
             const autorizada = await exigirCuentaActiva(usuario, { consulta: query });
-            if (!autorizada.permisos.includes('gestionar-propiedades') ||
-                !autorizada.permisos.some(permiso => ['recibir-consultas','gestionar-citas'].includes(permiso))) return null;
+            if (!autorizada.permisos.includes('gestionar-propiedades')) return {};
             const { rows: casas } = await query(`
-              SELECT ca.id::text AS id, COALESCE(ve.titulo, ca.titulo) AS titulo
-              FROM casas ca LEFT JOIN LATERAL (
+              SELECT ca.id::text AS id, COALESCE(ve.titulo, ca.titulo) AS titulo, a.version_aprobada_id IS NOT NULL AS aprobada
+              FROM casas ca JOIN anuncios a ON a.casa_id=ca.id LEFT JOIN LATERAL (
                 SELECT titulo FROM versiones_anuncio WHERE casa_id = ca.id ORDER BY numero DESC LIMIT 1
               ) ve ON true
               WHERE ca.cuenta_id = $1 ORDER BY ca.creado_en DESC, ca.id`, [autorizada.cuentaId]);
             const casaId = url.searchParams.get('casa') || casas[0]?.id;
-            if (!casaId) return null;
+            if (!casaId) return {};
             const estado = url.searchParams.get('estado');
-            return { casas, casaId, estado, ...await bandejaCasa(query, usuario, casaId, estado) };
+            const premiumCasa = url.searchParams.get('premiumCasa') || casas.find(casa => casa.aprobada)?.id || casas[0]?.id;
+            const recurso = await autorizarCasa(usuario, premiumCasa, 'leer', { consulta: query });
+            const premium = { casas, ...await consultarSolicitudesPremium(query, recurso, clock()) };
+            const bandeja = autorizada.permisos.some(permiso => ['recibir-consultas','gestionar-citas'].includes(permiso))
+              ? { casas, casaId, estado, ...await bandejaCasa(query, usuario, casaId, estado) } : null;
+            return { bandeja, premium };
           });
-          const documento = misPropiedadesPage({...settings, usuario, perfil, inventario, bandeja, csrfToken: tokenCsrfDeSolicitud(req)});
+          const documento = misPropiedadesPage({...settings, usuario, perfil, inventario, ...panel, csrfToken: tokenCsrfDeSolicitud(req)});
           res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
           return res.end(req.method === 'HEAD' ? undefined : documento);
         }
