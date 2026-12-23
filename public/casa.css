@@ -81,3 +81,9 @@ header{background:var(--cream)}.top{display:flex;align-items:center;justify-cont
 [data-panel-360] canvas { touch-action: none; cursor: grab; }
 
 #ambientes video { display: block; max-width: 100%; width: min(640px, 100%); }
+
+.escena-360 { position: relative; }
+[data-puntos-360] { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+[data-puntos-360] button { position: absolute; transform: translate(-50%, -50%); pointer-events: auto;
+  border: 2px solid white; border-radius: 16px; padding: 6px 10px; background: #182720; color: white; }
+[data-ambientes-360] { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }

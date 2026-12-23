@@ -39,11 +39,15 @@ if (recorrido360) {
       const datos = await respuesta.json();
       const escena = datos.interactivo?.escenas.find(item => item.tipo === 'video360');
       if (datos.versionId !== fichaPublica.dataset.version || !escena?.url) throw new Error();
-      const { crearVisorVideo } = await import('/visor-video.js');
+      const { iniciarNavegacion360 } = await import('/navegacion-360.js');
       if (carga.signal.aborted) return;
-      visor = crearVisorVideo(panel, volverAlGuiado);
-      const ambiente = datos.interactivo.ambientes?.find(item => item.recursoId === escena.recursoId);
-      visor.abrir({ ...escena, rumbo: ambiente?.rumbo, inclinacion: ambiente?.inclinacion });
+      visor = iniciarNavegacion360(panel, datos.interactivo, {
+        avisar: texto => { aviso.textContent = texto; },
+        alFallar: volverAlGuiado,
+        obtenerFuente: item => item.url
+      });
+      await visor.abrir();
+      if (carga.signal.aborted) return;
       aviso.textContent = '';
       panel.querySelector('[data-cerrar-360]').focus({ preventScroll: true });
     } catch {

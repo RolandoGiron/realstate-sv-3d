@@ -1,9 +1,54 @@
 import { identity, programFor } from './proyeccion.js';
 import { ajustarCampo, girar, miradaInicial, radianes } from './mirada.js';
 
-export function crearVisorVideo(panel, alFallar) {
+export function liberarVideo(video) {
+  video.pause();
+  video.removeAttribute('src');
+  video.load();
+}
+
+export function prepararVideo360(url, tiempoMs, signal) {
+  const video = document.createElement('video');
+  video.hidden = true;
+  video.crossOrigin = 'anonymous';
+  video.playsInline = true;
+  video.preload = 'auto';
+  const eventos = new AbortController();
+  const opciones = { signal: eventos.signal };
+  return new Promise((resolve, reject) => {
+    const fin = (error) => {
+      clearTimeout(limite);
+      eventos.abort();
+      signal.removeEventListener('abort', cancelar);
+      if (error) {
+        liberarVideo(video);
+        reject(error);
+      } else resolve(video);
+    };
+    const cancelar = () => fin(new DOMException('Cancelado', 'AbortError'));
+    const limite = setTimeout(() => fin(new Error('El video tardó demasiado.')), 12000);
+    if (signal.aborted) return cancelar();
+    signal.addEventListener('abort', cancelar, { once: true });
+    video.addEventListener('error', () => fin(new Error('No se pudo abrir el video.')), opciones);
+    video.addEventListener('loadedmetadata', () => {
+      if (!Number.isFinite(video.duration) || tiempoMs < 0 || tiempoMs >= video.duration * 1000) {
+        return fin(new Error('El instante del ambiente ya no existe.'));
+      }
+      if (tiempoMs) video.currentTime = tiempoMs / 1000;
+    }, opciones);
+    const verificar = () => {
+      if (!video.seeking && video.readyState >= 2) fin();
+    };
+    video.addEventListener('loadeddata', verificar, opciones);
+    video.addEventListener('seeked', verificar, opciones);
+    video.src = url;
+    video.load();
+  });
+}
+
+export function crearVisorVideo(panel, alFallar, alDibujar = () => {}) {
   const canvas = panel.querySelector('canvas');
-  const video = panel.querySelector('video');
+  let video = panel.querySelector('video');
   const reproducir = panel.querySelector('[data-reproducir-360]');
   const tiempo = panel.querySelector('[data-tiempo-360]');
   const gl = canvas.getContext('webgl', { alpha: false, antialias: false });
@@ -37,6 +82,7 @@ export function crearVisorVideo(panel, alFallar) {
   let ancho = 0;
   let alto = 0;
   let textura;
+  let eventosFuente;
 
   function dibujar() {
     if (!imagen || eventos.signal.aborted) return;
@@ -52,6 +98,7 @@ export function crearVisorVideo(panel, alFallar) {
     gl.uniform4f(optica, campo * w / h, campo, 0, 0);
     gl.uniform2f(angulos, mirada.giro, mirada.inclinacion);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    alDibujar(mirada);
   }
 
   function fotograma() {
@@ -89,22 +136,30 @@ export function crearVisorVideo(panel, alFallar) {
     callback = porFotograma ? video.requestVideoFrameCallback(siguiente) : requestAnimationFrame(siguiente);
   }
 
-  video.addEventListener('loadedmetadata', () => {
+  function sincronizarControles() {
     if (!Number.isFinite(video.duration)) return alFallar('No se pudo leer la duración del video.');
     tiempo.max = String(video.duration);
     tiempo.disabled = false;
     reproducir.disabled = false;
-  }, opciones);
-  for (const evento of ['loadeddata', 'seeked']) video.addEventListener(evento, fotograma, opciones);
-  video.addEventListener('playing', () => {
-    reproducir.textContent = 'Pausar';
-    seguir();
-  }, opciones);
-  for (const evento of ['pause', 'ended']) video.addEventListener(evento, () => {
-    reproducir.textContent = 'Reproducir';
-    detenerFotogramas();
-  }, opciones);
-  video.addEventListener('error', () => alFallar('El video 360° no se pudo reproducir.'), opciones);
+    reproducir.textContent = video.paused ? 'Reproducir' : 'Pausar';
+  }
+  function conectarFuente() {
+    eventosFuente?.abort();
+    eventosFuente = new AbortController();
+    const fuente = { signal: eventosFuente.signal };
+    video.addEventListener('loadedmetadata', sincronizarControles, fuente);
+    for (const evento of ['loadeddata', 'seeked']) video.addEventListener(evento, fotograma, fuente);
+    video.addEventListener('playing', () => {
+      reproducir.textContent = 'Pausar';
+      seguir();
+    }, fuente);
+    for (const evento of ['pause', 'ended']) video.addEventListener(evento, () => {
+      reproducir.textContent = 'Reproducir';
+      detenerFotogramas();
+    }, fuente);
+    video.addEventListener('error', () => alFallar('El video 360° no se pudo reproducir.'), fuente);
+  }
+  conectarFuente();
   canvas.addEventListener('webglcontextlost', () => alFallar('El navegador cerró la vista 360°.'), opciones);
 
   reproducir.addEventListener('click', () => {
@@ -181,41 +236,58 @@ export function crearVisorVideo(panel, alFallar) {
 
   const tamano = new ResizeObserver(dibujar);
   tamano.observe(canvas);
+  function prepararTextura(norte, altura) {
+    const siguiente = gl.createTexture();
+    if (!siguiente) throw new Error('El navegador no pudo reservar la textura.');
+    if (textura) gl.deleteTexture(textura);
+    textura = siguiente;
+    imagen = false;
+    ancho = alto = 0;
+    centro = miradaInicial(norte, altura);
+    centrar();
+    gl.bindTexture(gl.TEXTURE_2D, textura);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  }
   return {
-    abrir({ url, rumbo: norte = 0, inclinacion: altura = 0 }) {
+    abrir({ url, rumbo = 0, inclinacion = 0 }) {
       detenerFotogramas();
       video.pause();
-      if (textura) gl.deleteTexture(textura);
-      textura = gl.createTexture();
-      if (!textura) throw new Error('El navegador no pudo reservar la textura.');
-      gl.bindTexture(gl.TEXTURE_2D, textura);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      imagen = false;
-      ancho = alto = 0;
+      prepararTextura(rumbo, inclinacion);
       reproducir.disabled = true;
       tiempo.disabled = true;
-      centro = miradaInicial(norte, altura);
-      centrar();
       video.crossOrigin = 'anonymous';
       video.playsInline = true;
       video.src = url;
       video.load();
     },
+    cambiar(nuevo, { rumbo = 0, inclinacion = 0 }, reanudar = !video.paused) {
+      prepararTextura(rumbo, inclinacion);
+      detenerFotogramas();
+      eventosFuente.abort();
+      liberarVideo(video);
+      video.replaceWith(nuevo);
+      video = nuevo;
+      conectarFuente();
+      sincronizarControles();
+      fotograma();
+      if (reanudar) video.play().catch(() => {});
+    },
+    tiempoActual: () => video.currentTime,
+    redibujar: dibujar,
     cerrar() {
       if (eventos.signal.aborted) return;
       eventos.abort();
+      eventosFuente?.abort();
       for (const id of punteros.keys()) {
         if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
       }
       punteros.clear();
       detenerFotogramas();
       tamano.disconnect();
-      video.pause();
-      video.removeAttribute('src');
-      video.load();
+      liberarVideo(video);
       reproducir.disabled = true;
       reproducir.textContent = 'Reproducir';
       tiempo.disabled = true;

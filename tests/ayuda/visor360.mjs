@@ -4,12 +4,12 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { vistaVideo360 } from '../../app/catalogo.mjs';
 
-const archivos = new Set(['/casa.js','/casa.css','/visor-video.js','/proyeccion.js','/mirada.js']);
+const archivos = new Set(['/casa.js','/casa.css','/visor-video.js','/navegacion-360.js','/proyeccion.js','/mirada.js']);
 const villa = '11111111-1111-1111-1111-111111111111';
 
 export const sinChromium = !(process.env.T034_CHROME && process.env.T034_PLAYWRIGHT);
 
-export async function conVisor360(trabajo, opciones = {}) {
+export async function conVisor360(trabajo, opciones = {}, escenasDePrueba) {
   const video = execFileSync('ffmpeg', ['-nostdin','-v','error','-f','lavfi','-i',
     'testsrc2=size=320x160:rate=24','-t','5','-c:v','libx264','-threads','1','-pix_fmt','yuv420p',
     '-movflags','frag_keyframe+empty_moov','-f','mp4','pipe:1'], { timeout: 15000 });
@@ -31,7 +31,7 @@ export async function conVisor360(trabajo, opciones = {}) {
     }
     if (path === `/api/casas/${villa}/recorrido`) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ versionId: 'version-1', guiado: null, interactivo: {
+      return res.end(JSON.stringify({ versionId: 'version-1', guiado: null, interactivo: escenasDePrueba ?? {
         escenas: [{ recursoId: 'video-sintetico', tipo: 'video360', url: ilegible ? '/ilegible.mp4' : '/esferico.mp4' }],
         ambientes: [{ recursoId: 'video-sintetico', rumbo: 37, inclinacion: 12 }]
       } }));
@@ -40,18 +40,23 @@ export async function conVisor360(trabajo, opciones = {}) {
       res.writeHead(200, { 'Content-Type': 'video/mp4' });
       return res.end('Archivo de ensayo no decodificable');
     }
-    if (path === '/esferico.mp4') {
-      const rango = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? '');
-      if (rango) {
-        const desde = Number(rango[1]);
-        const hasta = Math.min(rango[2] ? Number(rango[2]) : video.length - 1, video.length - 1);
-        if (desde > hasta) return res.writeHead(416, { 'Content-Range': `bytes */${video.length}` }).end();
-        res.writeHead(206, { 'Content-Type': 'video/mp4', 'Content-Length': hasta - desde + 1,
-          'Content-Range': `bytes ${desde}-${hasta}/${video.length}`, 'Accept-Ranges': 'bytes' });
-        return res.end(video.subarray(desde, hasta + 1));
-      }
-      res.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': video.length, 'Accept-Ranges': 'bytes' });
-      return res.end(video);
+    if (path === '/error-red.mp4') return res.writeHead(503).end();
+    if (['/esferico.mp4', '/lento.mp4', '/segundo-lento.mp4'].includes(path)) {
+      const responder = () => {
+        const rango = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? '');
+        if (rango) {
+          const desde = Number(rango[1]);
+          const hasta = Math.min(rango[2] ? Number(rango[2]) : video.length - 1, video.length - 1);
+          if (desde > hasta) return res.writeHead(416, { 'Content-Range': `bytes */${video.length}` }).end();
+          res.writeHead(206, { 'Content-Type': 'video/mp4', 'Content-Length': hasta - desde + 1,
+            'Content-Range': `bytes ${desde}-${hasta}/${video.length}`, 'Accept-Ranges': 'bytes' });
+          return res.end(video.subarray(desde, hasta + 1));
+        }
+        res.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': video.length, 'Accept-Ranges': 'bytes' });
+        return res.end(video);
+      };
+      if (path !== '/esferico.mp4') return setTimeout(responder, 650);
+      return responder();
     }
     res.writeHead(404).end();
   });
