@@ -959,3 +959,10 @@ export async function claveFotoPublica(db, casaId, versionId, medioId) {
   if (!foto?.clave) throw new PublicError(404, 'Foto no encontrada.');
   return foto.clave;
 }
+
+export async function leerVideoPublicado(query, casaId, versionId) {
+  const { rows: [fila] } = await query(`
+    SELECT video.salidas#>'{guiado}' AS guiado, video.salidas#>'{portada}' AS portada
+    ${mediosPublicos} WHERE c."casaId"=$1 AND c."versionId"=$2`, [casaId, versionId]);
+  return fila ?? null;
+}

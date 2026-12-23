@@ -1,5 +1,35 @@
 const el = id => document.getElementById(id);
 const form = el('lead');
+const fichaPublica = document.querySelector('.ficha[data-casa]');
+const abrirVideo = fichaPublica?.querySelector('[data-video]');
+if (abrirVideo) abrirVideo.addEventListener('click', async () => {
+  const video = fichaPublica.querySelector('video');
+  const aviso = fichaPublica.querySelector('[data-aviso-video]');
+  abrirVideo.disabled = true;
+  aviso.textContent = '';
+  const recuperar = () => {
+    video.hidden = true;
+    abrirVideo.hidden = false;
+    abrirVideo.disabled = false;
+    aviso.textContent = 'El video no está disponible. Puedes seguir viendo las fotos.';
+  };
+  try {
+    const respuesta = await fetch('/api/casas/' + fichaPublica.dataset.casa + '/recorrido');
+    if (!respuesta.ok) throw new Error();
+    const { guiado, versionId } = await respuesta.json();
+    if (!guiado || versionId !== fichaPublica.dataset.version) throw new Error();
+    video.addEventListener('error', recuperar, { once: true });
+    if (guiado.portada) video.poster = guiado.portada;
+    video.src = guiado.url;
+    video.hidden = false;
+    abrirVideo.hidden = true;
+    video.focus();
+    await video.play().catch(() => {});
+  } catch {
+    recuperar();
+  }
+});
+
 const slot = el('horario');
 let scheduleSerial = 0;
 let lastSubmission = null;
@@ -43,11 +73,11 @@ function modeChanged() {
   if (booking) refreshSlots();
   else scheduleSerial++;
 }
-form.querySelectorAll('[name=tipo]').forEach(radio=>radio.addEventListener('change',modeChanged));
+form?.querySelectorAll('[name=tipo]').forEach(radio=>radio.addEventListener('change',modeChanged));
 document.querySelectorAll('[data-book]').forEach(link=>link.addEventListener('click',()=>{
   form.hidden=false; el('success').hidden=true; form.elements.tipo.value='visita'; modeChanged();
 }));
-el('share').addEventListener('click',async()=>{
+el('share')?.addEventListener('click',async()=>{
   const url=new URL('/',location.origin);
   url.search=new URLSearchParams({utm_source:'compartido',utm_medium:'referido',utm_campaign:'casa'}).toString();
   try {
@@ -79,7 +109,7 @@ function newId() {
   const h=Array.from(b,n=>n.toString(16).padStart(2,'0')).join('');
   return [h.slice(0,8),h.slice(8,12),h.slice(12,16),h.slice(16,20),h.slice(20)].join('-');
 }
-form.addEventListener('submit',async event=>{
+form?.addEventListener('submit',async event=>{
   event.preventDefault();
   const button=el('submit');
   if (button.disabled || !form.reportValidity()) return;
@@ -109,7 +139,7 @@ form.addEventListener('submit',async event=>{
     el('form-msg').textContent=err instanceof TypeError?'Se interrumpió la conexión. Reintenta con los mismos datos para comprobar tu solicitud.':err.message;
   } finally { button.disabled=false; }
 });
-el('again').addEventListener('click',()=>{el('success').hidden=true;form.hidden=false;modeChanged();form.elements.nombre.focus();});
+el('again')?.addEventListener('click',()=>{el('success').hidden=true;form.hidden=false;modeChanged();form.elements.nombre.focus();});
 
 let viewer, manifest;
 async function attachViewer() {
@@ -123,8 +153,8 @@ async function attachViewer() {
     el('tour-msg').textContent='Puedes ver las fotos y agendar tu visita. Para 360° prueba el navegador del teléfono.';
   } finally { el('launch').disabled=false; }
 }
-el('launch').addEventListener('click',attachViewer);
-el('scene').addEventListener('change',async()=>{
+el('launch')?.addEventListener('click',attachViewer);
+el('scene')?.addEventListener('change',async()=>{
   const index=Number(el('scene').value);
   try {
     manifest ||= await get('/api/recorrido');

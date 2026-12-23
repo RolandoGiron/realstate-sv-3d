@@ -5,14 +5,14 @@ import { randomUUID } from 'node:crypto';
 
 import { peticion, conEntorno, crearCuenta, abrirSesion, insertarResponsable, publicar } from './borradores.mjs';
 import { createApp } from '../../server.mjs';
-export function conPortal(trabajo) {
+export function conPortal(trabajo, { prepararVideo, leerMedio } = {}) {
   return conEntorno(async (e) => {
     const imagenes = new Map();
     const almacenamiento = {
       async crearLecturaTemporal({ tipo, clave }) {
         assert.equal(tipo, 'derivados');
         assert.ok(clave.startsWith('ensayo/'));
-        return { url: 'data:image/jpeg;base64,' + imagenes.get(clave) };
+        return imagenes.has(clave) ? { url: 'data:image/jpeg;base64,' + imagenes.get(clave) } : leerMedio(clave);
       },
     };
     const casas = [];
@@ -71,6 +71,7 @@ export function conPortal(trabajo) {
           variantes,
         ]);
         await pool.query('INSERT INTO galeria_fotos VALUES ($1,$2,0,true)', [v.versionId, id]);
+        if (prepararVideo && casas.length === 1) await prepararVideo(pool, casas[0]);
         await post('/api/casas/' + v.casaId + '/enviar', s, {
           ...v,
           responsableId,
@@ -93,7 +94,8 @@ export function conPortal(trabajo) {
       const request = peticion(server);
       return await trabajo({ ...e, request, casas, post, moderador, server });
     } finally {
-      server.emit('close');
+      if (server.listening) await new Promise(resolve => server.close(resolve));
+      else server.emit('close');
     }
   });
 }

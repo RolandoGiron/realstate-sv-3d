@@ -1,0 +1,90 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { promisify } from 'node:util';
+import { execFile } from 'node:child_process';
+import { sinBase } from './ayuda/borradores.mjs';
+import { conPortal } from './ayuda/portal.mjs';
+
+async function prepararVideo(pool, casa) {
+  const { rows: [medio] } = await pool.query(`
+    INSERT INTO medios(casa_id,cuenta_id,version_id,tipo,nombre,bytes,clave,carga_id,estado,creado_en,actualizado_en)
+    VALUES ($1,$2,$3,'video','video.mp4',2000,'original-privado','ensayo','cargado',now(),now()) RETURNING id`,
+    [casa.casaId, casa.cuentaId, casa.versionId]);
+  const salidas = { guiado: { duracion: 5, clave: 'ensayo/video.mp4' }, portada: { clave: 'ensayo/video.jpg' },
+    esferico: { clave: 'ensayo/esferico.mp4' } };
+  await pool.query(`
+    INSERT INTO trabajos_medios(medio_id,version_id,operacion,estado,resultado)
+    VALUES ($1,$2,'procesar-video','listo',$3)`, [medio.id, casa.versionId, { salidas }]);
+}
+
+test('recorrido público con rangos entrega únicamente la guía aprobada', { skip: sinBase }, async t => {
+  const datos = Buffer.from('video de ensayo');
+  const servidor = createServer((req, res) => {
+    assert.equal(req.url, '/ensayo/video.mp4');
+    if (req.headers.range === 'bytes=2-4') {
+      res.writeHead(206, { 'Content-Length': 3, 'Content-Range': 'bytes 2-4/' + datos.length });
+      return res.end(datos.subarray(2, 5));
+    }
+    res.end(datos);
+  });
+  servidor.listen(0, '127.0.0.1');
+  await once(servidor, 'listening');
+  try {
+    await conPortal(async ({ casas: [a, b], request, post }) => {
+      const ruta = casa => '/api/casas/' + casa.casaId + '/recorrido';
+      const conVideo = await request(ruta(a));
+      assert.equal(conVideo.status, 200);
+      const { guiado, interactivo, versionId } = await conVideo.json();
+      assert.equal(versionId, a.versionId);
+      assert.equal(interactivo, null);
+      assert.equal(guiado.duracionSeg, 5);
+      assert.equal((await (await request(ruta(b))).json()).guiado, null);
+      const rango = await request(guiado.url, { headers: { range: 'bytes=2-4' } });
+      assert.equal(rango.status, 206);
+      assert.equal(rango.headers.get('content-range'), 'bytes 2-4/' + datos.length);
+      assert.equal(rango.headers.get('content-type'), 'video/mp4');
+      assert.equal(await rango.text(), 'deo');
+      for (const variante of ['esferico','original']) {
+        assert.equal((await request(guiado.url.replace(/guiado$/,variante))).status, 404);
+      }
+      assert.equal((await request(guiado.url.replace(a.casaId,b.casaId))).status, 404);
+      await post('/api/casas/' + a.casaId + '/disponibilidad', a.sesion, { accion: 'retirar', motivo: 'Retirada ficticia.' });
+      for (const url of [ruta(a),guiado.url,guiado.portada]) assert.equal((await request(url)).status, 404);
+      t.diagnostic('Manifiesto 200 con guía y portada, fotos 200 con guiado nulo, rango 206, retirado/original/esférico 404.');
+    }, { prepararVideo, leerMedio: clave => ({ url: 'http://127.0.0.1:' + servidor.address().port + '/' + clave }) });
+  } finally {
+    servidor.close();
+  }
+});
+
+test('Chromium reproduce, pausa y adelanta la guía desde la ficha', {
+  skip: sinBase || !process.env.T034_PLAYWRIGHT || !process.env.T034_CHROME
+}, async () => {
+  const { comprobarVideo } = await import('./ayuda/navegador-video.mjs');
+  const { stdout: video } = await promisify(execFile)('ffmpeg', [
+    '-threads','1','-f','lavfi','-i','color=c=green:s=160x90:r=12','-t','5',
+    '-pix_fmt','yuv420p','-c:v','libx264','-movflags','frag_keyframe+empty_moov','-f','mp4','pipe:1'
+  ], { encoding: 'buffer' });
+  const servidor = createServer((req, res) => {
+    if (req.url !== '/ensayo/video.mp4') return res.writeHead(404).end();
+    const inicio = Number(/^bytes=(\d+)/.exec(req.headers.range ?? '')?.[1] ?? 0);
+    res.writeHead(req.headers.range ? 206 : 200, {
+      'Content-Type': 'video/mp4', 'Content-Length': video.length - inicio,
+      ...(req.headers.range ? { 'Content-Range': `bytes ${inicio}-${video.length - 1}/${video.length}` } : {})
+    }).end(video.subarray(inicio));
+  });
+  servidor.listen(0, '127.0.0.1');
+  await once(servidor, 'listening');
+  try {
+    await conPortal(async ({ server, casas, request }) => {
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      const {alias} = await (await request('/api/casas/' + casas[0].casaId)).json();
+      await comprobarVideo('http://127.0.0.1:' + server.address().port + '/casas/' + alias);
+    }, { prepararVideo, leerMedio: clave => ({ url: 'http://127.0.0.1:' + servidor.address().port + '/' + clave }) });
+  } finally {
+    servidor.close();
+  }
+});

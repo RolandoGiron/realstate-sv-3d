@@ -1,3 +1,4 @@
+import { consultarRecorrido } from './app/recorrido.mjs';
 import { paginaCatalogo, paginaFicha } from './app/catalogo.mjs';
 import { limitesMedios, metricasMedios } from './app/consumo-medios.mjs';
 import { Readable } from 'node:stream';
@@ -59,6 +60,31 @@ const privateHeaders = {'Cache-Control':'no-store'};
 function json(res,status,data) {
   res.writeHead(status, {'Content-Type':'application/json; charset=utf-8', ...privateHeaders});
   res.end(JSON.stringify(data));
+}
+async function transmitirDerivado(req, res, almacen, clave, tipo) {
+  const { url: temporal } = await almacen.crearLecturaTemporal({ tipo: 'derivados', clave, ttlSegundos: 45 });
+  const rango = req.headers.range;
+  if (rango && !/^bytes=(?:\d+-\d*|-\d+)$/.test(rango)) throw new PublicError(416, 'Rango no válido.');
+  const respuesta = await fetch(temporal, {
+    headers: rango ? { Range: rango } : {}, signal: AbortSignal.timeout(90000), redirect: 'error'
+  });
+  if (![200,206,416].includes(respuesta.status) || !respuesta.body) {
+    throw new PublicError(502, 'El video no está disponible.');
+  }
+  const headers = { ...privateHeaders, 'Content-Type': tipo,
+    'Accept-Ranges': 'bytes' };
+  for (const nombre of ['content-length','content-range']) {
+    const valor = respuesta.headers.get(nombre);
+    if (valor) headers[nombre] = valor;
+  }
+  res.writeHead(respuesta.status, headers);
+  if (req.method === 'HEAD') {
+    await respuesta.body.cancel();
+    return res.end();
+  }
+  const origen = Readable.fromWeb(respuesta.body);
+  res.on('close', () => origen.destroy());
+  origen.on('error', () => res.destroy()).pipe(res);
 }
 async function body(req, limiteBytes = 8192) {
   if (req.headers['content-type']?.split(';')[0] !== 'application/json') throw new PublicError(415,'Envía los datos desde el formulario.');
@@ -250,26 +276,7 @@ export function createApp(settings = readSettings(), {
         if (!usuario) throw new PublicError(401, 'Inicia sesión para continuar.');
         if (!almacen) throw new PublicError(503, 'Los medios no están habilitados.');
         const salida = await obtenerPool().transaction(q => consultarVistaVideo(q, usuario, vistaVideo[1], vistaVideo[2]));
-        const { url: temporal } = await almacen.crearLecturaTemporal({ tipo: 'derivados', clave: salida.clave, ttlSegundos: 45 });
-        const rango = req.headers.range;
-        if (rango && !/^bytes=(?:\d+-\d*|-\d+)$/.test(rango)) throw new PublicError(416, 'Rango no válido.');
-        const respuesta = await fetch(temporal, {
-          headers: rango ? { Range: rango } : {}, signal: AbortSignal.timeout(90000), redirect: 'error'
-        });
-        if (![200,206,416].includes(respuesta.status) || !respuesta.body) {
-          throw new PublicError(502, 'El video no está disponible.');
-        }
-        const headers = { ...privateHeaders, 'Content-Type': vistaVideo[2] === 'guiado' ? 'video/mp4' : 'image/jpeg',
-          'Accept-Ranges': 'bytes' };
-        for (const nombre of ['content-length','content-range']) {
-          const valor = respuesta.headers.get(nombre);
-          if (valor) headers[nombre] = valor;
-        }
-        res.writeHead(respuesta.status, headers);
-        const origen = Readable.fromWeb(respuesta.body);
-        res.on('close', () => origen.destroy());
-        origen.on('error', () => res.destroy()).pipe(res);
-        return;
+        return await transmitirDerivado(req, res, almacen, salida.clave, vistaVideo[2] === 'guiado' ? 'video/mp4' : 'image/jpeg');
       }
       if (req.method === 'GET' && path === '/api/medios') {
         const usuario = await usuarioDeSesion(req);
@@ -325,6 +332,16 @@ export function createApp(settings = readSettings(), {
           const documento = paginaFicha(casa);
           res.writeHead(200, { ...privateHeaders, 'Content-Type': 'text/html; charset=utf-8' });
           return res.end(req.method === 'HEAD' ? undefined : documento);
+        }
+        const recorrido = /^\/api\/casas\/([^/]+)\/recorrido(?:\/([^/]+)\/(guiado|portada))?$/.exec(path);
+        if (recorrido) {
+          const [, casaId, version, variante] = recorrido;
+          const { manifiesto, video } = await consultarRecorrido(obtenerPool(), casaId, version);
+          if (!variante) return json(res, 200, manifiesto);
+          const clave = video[variante]?.clave;
+          if (!clave) throw new PublicError(404, 'Video no disponible.');
+          if (!almacen) throw new PublicError(503, 'El video no está disponible.');
+          return await transmitirDerivado(req, res, almacen, clave, variante === 'guiado' ? 'video/mp4' : 'image/jpeg');
         }
         const imagen = /^\/api\/casas\/([^/]+)\/fotos\/([^/]+)\/([^/]+)$/.exec(path);
         const portada = /^\/api\/casas\/([^/]+)\/portada\/([^/]+)$/.exec(path);

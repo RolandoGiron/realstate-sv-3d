@@ -20,10 +20,10 @@ function tarjeta(casa, indice) {
   </a></article>`;
 }
 
-export function portal(titulo, contenido) {
+export function portal(titulo, contenido, cabecera = '') {
   return `<!doctype html><html lang="es"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>${esc(titulo)} · Casa Abierta</title><link rel="stylesheet" href="/casa.css"></head>
+    <title>${esc(titulo)} · Casa Abierta</title><link rel="stylesheet" href="/casa.css">${cabecera}</head>
     <body><a class="skip" href="#contenido">Ir al contenido</a>
     <header class="top wrap cabecera-portal"><a class="brand" href="/"><span class="brand-mark"></span>Casa Abierta</a>
     <nav><a href="/ingresar">Ingresar</a><a class="button light" href="/publicar">Publicar casa</a></nav></header>
@@ -95,5 +95,10 @@ export function paginaFicha(casa) {
         <p class="fine">Actualizada el <time datetime="${casa.fecha.toISOString()}">${esc(fecha)}</time></p>
       </section>
     </div>
-  </article>`);
+    ${casa.video ? `<section class="video-publico" aria-label="Recorrido">
+      <button class="button primary" type="button" data-video>Ver recorrido en video</button>
+      <video controls playsinline preload="none" tabindex="0" hidden></video>
+      <p role="status" data-aviso-video></p>
+    </section>` : ''}
+  </article>`, '<script type="module" src="/casa.js"></script>');
 }
