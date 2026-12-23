@@ -1,3 +1,5 @@
+import { join } from 'node:path';
+import { importarPiloto } from '../tools/importar-piloto.mjs';
 import { obtenerFicha } from '../app/propiedades.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -113,4 +115,25 @@ test('galería con dos fotos, una con solo miniatura', { skip: sinBase }, async 
     const fotos = [...html.matchAll(/<img[^>]*src="([^"]+)"/g)].map(m => m[1]);
     assert.deepEqual(fotos.map(url => url.split('/').at(-1)), [foto.medio_id,segunda.id]);
     for (const url of fotos) assert.equal((await request(url)).status, 200);
+  }));
+
+test('el enlace de una casa importada muestra los datos disponibles y sigue sujeto a retirada', { skip: sinBase }, async () =>
+  conPortal(async ({ pool, request, casas: [a], nombre, settings, post }) => {
+    const { rows: [legado] } = await pool.query(
+      "INSERT INTO casas(cuenta_id,titulo) VALUES ($1,'Casa importada') RETURNING id", [a.cuentaId]);
+    await importarPiloto(pool, { esquema: nombre, casaId: legado.id, responsableId: a.responsableId,
+      respaldo: join(settings.dir, 'casa.sqlite') });
+    const api = '/api/casas/' + legado.id;
+    const { alias } = await (await request(api)).json();
+    const ruta = '/casas/' + alias;
+    for (let i = 0; i < 2; i++) {
+      const respuesta = await request(ruta);
+      assert.equal(respuesta.status, 200);
+      const html = await respuesta.text();
+      assert.match(html, /<h1>Casa importada<\/h1>/);
+      assert.doesNotMatch(html, /<img|class="precio"/);
+    }
+    assert.ok(!(await (await request('/api/casas')).json()).casas.some(c => c.casaId === legado.id));
+    await post(api + '/disponibilidad', a.sesion, { accion: 'retirar', motivo: 'Retirada de ensayo' });
+    assert.equal((await request(ruta)).status, 404);
   }));

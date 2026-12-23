@@ -806,7 +806,7 @@ const fotosVisibles = `
       AND f.variantes#>>'{miniatura,clave}' IS NOT NULL
     ORDER BY g.portada DESC, g.posicion`;
 
-const mediosCatalogo = `
+const mediosPublicos = `
   FROM (
     SELECT ca.id AS "casaId", ve.id AS "versionId", an.alias,
       ve.titulo, ve.departamento, ve.municipio, ve.zona, ve.operacion,
@@ -815,8 +815,6 @@ const mediosCatalogo = `
       EXISTS (SELECT 1 FROM decisiones_revision d
               WHERE d.version_id = ve.id AND d.decision = 'aprobar') AS "textoRevisado"
     ${anunciosVisibles}
-      AND ve.operacion IS NOT NULL AND ve.importe_centavos IS NOT NULL
-      AND ve.departamento IS NOT NULL AND ve.municipio IS NOT NULL AND ve.zona IS NOT NULL
       AND NOT starts_with(current_schema(), 'muestra_')
       AND NOT EXISTS (SELECT 1 FROM solicitudes_revision s WHERE s.version_id = ve.id
                       AND s.condiciones->>'medioMuestra' IS NOT NULL)
@@ -888,7 +886,11 @@ export async function listarCatalogo(db, parametros) {
   }
   const { filtros, precios } = filtrosCatalogo(parametros);
   const valores = [limite + 1, (pagina - 1) * limite];
-  const condiciones = [`${clavePortada} IS NOT NULL`];
+  const condiciones = [
+    `${clavePortada} IS NOT NULL`,
+    'c.operacion IS NOT NULL AND c."importeCentavos" IS NOT NULL',
+    'c.departamento IS NOT NULL AND c.municipio IS NOT NULL AND c.zona IS NOT NULL'
+  ];
   function filtrar(expresion, valor) {
     if (valor !== undefined) condiciones.push(`${expresion} $${valores.push(valor)}`);
   }
@@ -903,7 +905,7 @@ export async function listarCatalogo(db, parametros) {
   const { rows } = await db.query(`
     SELECT c.*,
       CASE WHEN video.salidas IS NULL THEN 'fotos' ELSE 'video' END AS recorrido
-    ${mediosCatalogo}
+    ${mediosPublicos}
     WHERE ${condiciones.join(' AND ')}
     ORDER BY c.aprobada_en DESC NULLS LAST, c."casaId" DESC
     LIMIT $1 OFFSET $2`, valores);
@@ -918,7 +920,7 @@ export async function listarCatalogo(db, parametros) {
 
 export async function clavePortadaPublica(db, casaId, versionId) {
   if (!patronUuid.test(casaId) || !patronUuid.test(versionId)) throw new PublicError(404, 'Portada no encontrada.');
-  const { rows } = await db.query(`SELECT ${clavePortada} AS clave ${mediosCatalogo}
+  const { rows } = await db.query(`SELECT ${clavePortada} AS clave ${mediosPublicos}
     WHERE c."casaId" = $1 AND c."versionId" = $2`, [casaId, versionId]);
   if (!rows[0]?.clave) throw new PublicError(404, 'Portada no encontrada.');
   return rows[0].clave;
@@ -935,14 +937,14 @@ export async function obtenerFicha(db, alias) {
     const { rows: [detalle] } = await query(`
       SELECT c.operacion, c."importeCentavos", COALESCE(c.aprobada_en, c.actualizado_en) AS fecha,
         ARRAY(SELECT medio_id FROM (${fotosVisibles}) galeria) AS fotos,
-        video.salidas IS NOT NULL AS video
-      ${mediosCatalogo}
-      WHERE c."casaId"=$1 AND c."versionId"=$2 AND ${clavePortada} IS NOT NULL`,
+        video.salidas IS NOT NULL AS video, ${clavePortada} IS NOT NULL AS portada
+      ${mediosPublicos}
+      WHERE c."casaId"=$1 AND c."versionId"=$2`,
       [casa.casaId, casa.versionId]);
     if (!detalle) throw new PublicError(404, 'Casa no encontrada.');
     const fotos = detalle.fotos.map(id => `/api/casas/${casa.casaId}/fotos/${casa.versionId}/${id}`);
-    const portada = fotos[0] ?? `/api/casas/${casa.casaId}/portada/${casa.versionId}`;
-    return { ...casa, operacion: detalle.operacion, importeCentavos: Number(detalle.importeCentavos),
+    const portada = fotos[0] ?? (detalle.portada ? `/api/casas/${casa.casaId}/portada/${casa.versionId}` : null);
+    return { ...casa, operacion: detalle.operacion, importeCentavos: detalle.importeCentavos === null ? null : Number(detalle.importeCentavos),
       fecha: detalle.fecha, fotos, portada, video: detalle.video };
   });
 }
@@ -951,7 +953,7 @@ export async function claveFotoPublica(db, casaId, versionId, medioId) {
   if (![casaId,versionId,medioId].every(id => patronUuid.test(id))) throw new PublicError(404, 'Foto no encontrada.');
   const { rows: [foto] } = await db.query(`
     SELECT COALESCE(galeria.variantes#>>'{portada,clave}', galeria.variantes#>>'{miniatura,clave}') AS clave
-    ${mediosCatalogo}
+    ${mediosPublicos}
     JOIN LATERAL (${fotosVisibles}) galeria ON galeria.medio_id=$3
     WHERE c."casaId"=$1 AND c."versionId"=$2`, [casaId,versionId,medioId]);
   if (!foto?.clave) throw new PublicError(404, 'Foto no encontrada.');

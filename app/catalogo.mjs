@@ -80,15 +80,15 @@ export function paginaFicha(casa) {
     <a href="/">← Ver catálogo</a>
     <h1>${esc(titulo)}</h1>
     <div class="detalle">
-      <section aria-label="Fotografías">
+      ${casa.portada ? `<section aria-label="Fotografías">
         <img class="portada" src="${esc(casa.portada)}" alt="Portada de ${esc(titulo)}">
         <div class="miniaturas">${casa.fotos.slice(1).map((url, i) =>
           `<a href="${esc(url)}"><img src="${esc(url)}" alt="Ver foto ${i + 2}" loading="lazy"></a>`).join('')}</div>
-      </section>
+      </section>` : ''}
       <section aria-label="Información de la casa">
-        <p class="kicker">${etiquetaOperacion(casa.operacion)}</p>
-        <p class="precio">${formatearImporte(casa.importeCentavos, 'venta')} USD${casa.operacion === 'alquiler' ? ' al mes' : ''}</p>
-        <p>${esc(ubicacion)}</p>
+        ${casa.operacion ? `<p class="kicker">${etiquetaOperacion(casa.operacion)}</p>` : ''}
+        ${casa.importeCentavos != null ? `<p class="precio">${formatearImporte(casa.importeCentavos, 'venta')} USD${casa.operacion === 'alquiler' ? ' al mes' : ''}</p>` : ''}
+        ${ubicacion ? `<p>${esc(ubicacion)}</p>` : ''}
         <dl>${caracteristicas.map(([nombre,valor,unidad = '']) =>
           `<div><dt>${nombre}</dt><dd>${esc(valor)}${unidad}</dd></div>`).join('')}</dl>
         <p class="descripcion">${esc(casa.descripcion)}</p>
