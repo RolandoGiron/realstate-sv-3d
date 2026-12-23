@@ -604,7 +604,7 @@ export function createApp(settings = readSettings(), {
         const peer = settings.proxy && isIP(req.headers['x-real-ip'] || '') ? req.headers['x-real-ip'] : req.socket.remoteAddress;
         limit(peer);
         const entrada = await body(req);
-        const resultado = await obtenerPool().transaction(q => registrarSolicitudCasa(q, rutaContacto[1], entrada, house.visitas, clock()));
+        const resultado = await obtenerPool().transaction(q => registrarSolicitudCasa(q, rutaContacto[1], entrada, house.visitas, clock));
         return json(res, resultado.repetida ? 200 : 201, resultado);
       }
       const rutaReporte = /^\/api\/casas\/([^/]+)\/reportes$/.exec(path);

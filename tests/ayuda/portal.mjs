@@ -5,7 +5,8 @@ import { randomUUID } from 'node:crypto';
 
 import { peticion, conEntorno, crearCuenta, abrirSesion, insertarResponsable, publicar } from './borradores.mjs';
 import { createApp } from '../../server.mjs';
-export function conPortal(trabajo, { prepararVideo, leerMedio, esperaMedioMs } = {}) {
+export function conPortal(trabajo, { prepararVideo, leerMedio, esperaMedioMs,
+  reloj = () => new Date('2026-12-23T13:00:00Z'), antesDeConsultar } = {}) {
   return conEntorno(async (e) => {
     const imagenes = new Map();
     const almacenamiento = {
@@ -20,8 +21,9 @@ export function conPortal(trabajo, { prepararVideo, leerMedio, esperaMedioMs } =
     const admin = await crearCuenta(e, 'admin-h4@example.test');
     await pool.query("UPDATE cuentas SET rol = 'administrador' WHERE id = $1", [admin.id]);
     const moderador = await abrirSesion(e, admin.correo);
+    let json = e.json;
     const post = async (ruta, s, datos) => {
-      const r = await e.json(ruta, 'POST', datos, { headers: { cookie: s.cookie, 'x-csrf-token': s.csrf } });
+      const r = await json(ruta, 'POST', datos, { headers: { cookie: s.cookie, 'x-csrf-token': s.csrf } });
       const contenido = await r.json();
       assert.ok(r.ok, JSON.stringify(contenido));
       return contenido;
@@ -88,11 +90,22 @@ export function conPortal(trabajo, { prepararVideo, leerMedio, esperaMedioMs } =
       }
     }
     const settings = { ...e.settings, house: { ...e.settings.house, demostracion: false } };
-    const server = createApp(settings, { cuentasPool: pool, almacenamiento, correo: {}, esperaMedioMs });
+    const cuentasPool = antesDeConsultar ? {
+      ...pool,
+      transaction: trabajo => pool.transaction(query => trabajo(async (sql, valores) => {
+        await antesDeConsultar(sql, valores);
+        return query(sql, valores);
+      }))
+    } : pool;
+    const server = createApp(settings, { cuentasPool, almacenamiento, correo: {}, esperaMedioMs, clock: reloj });
 
     try {
       const request = peticion(server);
-      return await trabajo({ ...e, request, casas, post, moderador, server, configuracionPortal: settings });
+      json = (ruta, method, datos, { ip, headers } = {}) => request(ruta, {
+        method, ip, headers: { 'content-type': 'application/json', origin: settings.origin, ...headers },
+        body: JSON.stringify(datos)
+      });
+      return await trabajo({ ...e, request, json, casas, post, moderador, server, configuracionPortal: settings });
     } finally {
       if (server.listening) await new Promise(resolve => server.close(resolve));
       else server.emit('close');

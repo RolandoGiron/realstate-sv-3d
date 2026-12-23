@@ -43,21 +43,24 @@ function comprobante(fila, repetida) {
 
 async function recibida(query, casaId, solicitud, huella, input) {
   const { rows: [fila] } = await query(`
-    SELECT c.id::text AS referencia, c.huella, c.tipo, c.version_id::text, t.estado, t.inicio, t.fin
+    SELECT c.id::text AS referencia, c.huella, c.tipo, c.version_id::text, t.estado, t.inicio, t.fin,
+      EXISTS (SELECT 1 FROM importaciones_piloto i JOIN versiones_anuncio v ON v.id = c.version_id
+              WHERE i.casa_id = c.casa_id AND i.responsable_id = c.responsable_id AND v.numero = 1) AS importada
     FROM consultas c LEFT JOIN citas t ON t.consulta_id = c.id
     WHERE c.casa_id = $1 AND c.solicitud = $2 AND NOT starts_with(current_schema(), 'muestra_')
       AND NOT EXISTS (SELECT 1 FROM solicitudes_revision s WHERE s.version_id = c.version_id
                       AND s.condiciones->>'medioMuestra' IS NOT NULL)`, [casaId, solicitud]);
   if (!fila) return null;
   const recibo = comprobante(fila, true);
+  const formatoLegado = fila.importada && input.versionId == null && input.duracion == null;
   if (fila.huella !== huella || (input.versionId != null && input.versionId !== fila.version_id)
-    || (fila.tipo === 'visita' && (input.versionId !== fila.version_id || input.duracion !== recibo.duracion))) {
+    || (fila.tipo === 'visita' && !formatoLegado && (input.versionId !== fila.version_id || input.duracion !== recibo.duracion))) {
     throw new PublicError(409, 'La solicitud cambió. Inicia otra.');
   }
   return recibo;
 }
 
-export async function registrarSolicitudCasa(query, casaId, input, visitas, ahora) {
+export async function registrarSolicitudCasa(query, casaId, input, visitas, reloj) {
   if (!uuid.test(casaId)) throw new PublicError(404, 'Casa no encontrada.');
   // Los bloqueos coordinan con suspensión, aprobación y baja del anuncio.
   await query('SELECT cu.id FROM cuentas cu JOIN casas c ON c.cuenta_id = cu.id WHERE c.id = $1 FOR SHARE OF cu', [casaId]);
@@ -76,6 +79,9 @@ export async function registrarSolicitudCasa(query, casaId, input, visitas, ahor
     if (input.versionId !== casa.versionId || input.duracion !== visitas.duracionMin) {
       throw new PublicError(409, 'La ficha o la duración cambió. Consulta los horarios vigentes.');
     }
+  }
+  const ahora = reloj();
+  if (entrada.tipo === 'visita') {
     const { horarios } = await horariosDisponibles(query, casa, visitas, ahora);
     turno = horarios.find(slot => slot.id === entrada.horario);
     if (!turno) throw new PublicError(409, 'Ese horario ya no está disponible. Elige otro.');

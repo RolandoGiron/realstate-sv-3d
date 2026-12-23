@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { openRecords, saveEntry, validateEntry } from '../app/registro.mjs';
+import { importarPiloto } from '../tools/importar-piloto.mjs';
 import { consentVersion } from '../app/config.mjs';
 import { sinBase } from './ayuda/borradores.mjs';
 import { conPortal } from './ayuda/portal.mjs';
@@ -74,4 +77,110 @@ test('agenda UTC compite por responsable y conserva reintentos por casa', { skip
     assert.equal((await enviar(c,{...primera,versionId:c.versionId})).status,404);
     assert.equal((await enviar(c,{...primera,versionId:c.versionId,solicitud:randomUUID()})).status,404);
     t.diagnostic('Consentimiento 422, versión y duración distintas 409, mismo responsable 201/409, otro responsable 201. Cancelación libera 09:00 SV y el recibo sigue cancelado tras la pausa. Muestra 404, incluso al reintentar. Tres consultas con consentimiento y campaña.');
+  }));
+
+test('la reserva HTTP compara el intervalo entero y espera con un reloj vigente', { skip: sinBase, timeout: 20000 }, async () => {
+  const alBloqueo = Promise.withResolvers();
+  let reloj = new Date('2026-12-23T13:00:00Z');
+  let detectar = false;
+  await conPortal(async ({ casas: [a,b,c], request, json, pool }) => {
+    const api = casa => '/api/casas/' + casa.casaId;
+    const agenda = async casa => (await (await request(api(casa) + '/horarios')).json()).horarios;
+    const pedir = (casa, horario) => json(api(casa) + '/solicitudes', 'POST',
+      solicitud({ horario, versionId:casa.versionId, duracion:45 }));
+    const [turno] = await agenda(a);
+    assert.equal((await pedir(a, turno.id)).status, 201);
+    const dia = turno.id.slice(0, 10);
+    const cambiar = desde => pool.query(
+      "UPDATE solicitudes_revision SET condiciones=jsonb_set(condiciones,'{horarios}',$2::jsonb) WHERE version_id=$1",
+      [b.versionId, JSON.stringify([{ dia:1, desde, hasta:'11:00' }])]);
+    await cambiar('09:30');
+    assert.equal((await pedir(b, dia + 'T09:30')).status, 409);
+    await cambiar('09:45');
+    assert.equal((await pedir(b, dia + 'T09:45')).status, 201);
+
+    reloj = new Date(Date.parse(turno.inicio) - 24 * 3600_000 - 1);
+    const tomado = Promise.withResolvers();
+    const continuar = Promise.withResolvers();
+    const bloqueo = pool.transaction(async query => {
+      await query('SELECT id FROM responsables WHERE id=$1 FOR NO KEY UPDATE', [c.responsableId]);
+      tomado.resolve();
+      await continuar.promise;
+    });
+    await tomado.promise;
+    detectar = true;
+    const visita = pedir(c, turno.id);
+    await alBloqueo.promise;
+    reloj = new Date(reloj.getTime() + 2);
+    continuar.resolve();
+    await bloqueo;
+    assert.equal((await visita).status, 409);
+  }, { reloj: () => reloj, antesDeConsultar: sql => {
+    if (detectar && sql.includes('FROM responsables WHERE id = $1 FOR NO KEY UPDATE')) alBloqueo.resolve();
+  } });
+});
+
+test('reserva y baja conservan el resultado según el orden de sus bloqueos', { skip: sinBase, timeout: 20000 }, async () => {
+  let barrera = null;
+  await conPortal(async ({ casas: [a,b], request, json }) => {
+    const api = casa => '/api/casas/' + casa.casaId;
+    const { horarios: [turno, siguiente] } = await (await request(api(a) + '/horarios')).json();
+    const reservar = (casa, horario) => json(api(casa) + '/solicitudes', 'POST',
+      solicitud({ horario, versionId:casa.versionId, duracion:45 }));
+    const bajar = casa => json(api(casa) + '/disponibilidad', 'POST',
+      { accion:'retirar', motivo:'Retirada por ensayo concurrente.' },
+      { headers:{ cookie:casa.sesion.cookie, 'x-csrf-token':casa.sesion.csrf } });
+
+    const ordenar = async (primera, segunda, paso, llegada) => {
+      const bloqueada = Promise.withResolvers();
+      const continuar = Promise.withResolvers();
+      const segundaEnCurso = Promise.withResolvers();
+      barrera = { paso, llegada, bloqueada, continuar, segundaEnCurso };
+      const tarea1 = primera();
+      await bloqueada.promise;
+      const tarea2 = segunda();
+      await segundaEnCurso.promise;
+      continuar.resolve();
+      return Promise.all([tarea1, tarea2]);
+    };
+
+    const [reserva, baja] = await ordenar(() => reservar(a,turno.id), () => bajar(a),
+      'FROM responsables WHERE id = $1 FOR NO KEY UPDATE', 'FROM cuentas');
+    assert.equal(reserva.status, 201);
+    assert.equal(baja.status, 200);
+    const [retirada, tarde] = await ordenar(() => bajar(b), () => reservar(b,siguiente.id),
+      'UPDATE anuncios SET situacion', 'SELECT cu.id FROM cuentas');
+    assert.equal(retirada.status, 200);
+    assert.equal(tarde.status, 404);
+  }, { antesDeConsultar: async sql => {
+    if (!barrera) return;
+    if (sql.includes(barrera.paso)) {
+      barrera.bloqueada.resolve();
+      await barrera.continuar.promise;
+    } else if (sql.includes(barrera.llegada) && sql.includes('FOR ')) {
+      barrera.segundaEnCurso.resolve();
+    }
+  } });
+});
+
+test('recupera el comprobante ya importado usando el formato del piloto', { skip: sinBase }, async () =>
+  conPortal(async ({ casas: [a], pool, nombre, settings, json }) => {
+    const legado = { ...settings, house: { ...settings.house, demostracion:false } };
+    const datos = solicitud({ horario:'2026-12-26T09:00' });
+    const sqlite = openRecords(legado);
+    let recibo;
+    try {
+      recibo = saveEntry(sqlite, legado.house, validateEntry(datos), new Date('2026-12-23T13:00:00Z'));
+    } finally {
+      sqlite.close();
+    }
+    const { rows: [casa] } = await pool.query(
+      "INSERT INTO casas(cuenta_id,titulo) VALUES ($1,'Visitas legadas') RETURNING id", [a.cuentaId]);
+    await importarPiloto(pool, { esquema:nombre, casaId:casa.id, responsableId:a.responsableId,
+      respaldo:join(settings.dir, 'casa.sqlite') });
+    const ruta = '/api/casas/' + casa.id + '/solicitudes';
+    const reintento = await json(ruta, 'POST', datos);
+    assert.equal(reintento.status, 200);
+    assert.deepEqual(await reintento.json(), { ...recibo, tipo:'visita', repetida:true });
+    assert.equal((await json(ruta,'POST',{ ...datos, solicitud:randomUUID() })).status, 409);
   }));
