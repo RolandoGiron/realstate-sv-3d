@@ -69,6 +69,22 @@ export function paginaCatalogo(resultado, error = '', ruta = '/') {
     </nav>`);
 }
 
+export function vistaVideo360() {
+  return `<section class="video-publico" data-recorrido-360 aria-label="Recorrido 360°">
+    <button class="button primary" type="button" data-abrir-360>Recorrer en 360°</button>
+    <div data-panel-360 hidden>
+      <canvas aria-label="Panorama del video" tabindex="0"></canvas>
+      <video hidden playsinline preload="none"></video>
+      <div class="controles-360">
+        <button type="button" data-reproducir-360 disabled>Reproducir</button>
+        <label>Posición del video<input type="range" min="0" max="0" step="any" value="0" data-tiempo-360 disabled></label>
+        <button type="button" data-cerrar-360>Cerrar recorrido</button>
+      </div>
+    </div>
+    <p role="status" data-estado-360></p>
+  </section>`;
+}
+
 export function paginaFicha(casa, visitas, origen) {
   const titulo = casa.titulo || 'Casa disponible';
   const canonica = new URL('/casas/' + casa.alias, origen);
@@ -123,6 +139,7 @@ export function paginaFicha(casa, visitas, origen) {
       <video controls playsinline preload="none" tabindex="0" hidden></video>
       <p role="status" data-aviso-video></p>
     </section>` : ''}
+    ${casa.interactivo ? vistaVideo360() : ''}
     <section class="contacto-ficha" aria-labelledby="contactar-titulo">
       <h2 id="contactar-titulo">Contactar al anunciante</h2>
       ${formularioContacto({ responsable: responsableConsentimientoCasa, visitas }, '', casa.agenda, '/api/casas/' + casa.casaId + '/solicitudes')}

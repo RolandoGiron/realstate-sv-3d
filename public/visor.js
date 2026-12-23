@@ -1,34 +1,8 @@
+import { identity, programFor } from './proyeccion.js';
+
 const el=id=>document.getElementById(id);
-const vertex='attribute vec2 p; varying vec2 screen; void main(){screen=p; gl_Position=vec4(p,0.,1.);}';
-const fragment=`precision highp float;
-varying vec2 screen;
-uniform sampler2D pano;
-uniform vec4 optics;
-uniform mat3 rotation;
-uniform vec2 angles;
-void main() {
-  vec3 d = rotation * normalize(vec3(screen*optics.xy+optics.zw,-1.));
-  float cy=cos(angles.x), sy=sin(angles.x), cp=cos(angles.y), sp=sin(angles.y);
-  d=vec3(d.x,cp*d.y-sp*d.z,sp*d.y+cp*d.z);
-  d=vec3(cy*d.x-sy*d.z,d.y,sy*d.x+cy*d.z);
-  vec2 uv=vec2(fract(.5+atan(d.x,-d.z)/6.28318530718),.5-asin(clamp(d.y,-1.,1.))/3.14159265359);
-  gl_FragColor=texture2D(pano,uv);
-}`;
-const identity=new Float32Array([1,0,0,0,1,0,0,0,1]);
 const clamp=(v,min,max)=>Math.max(min,Math.min(max,v));
 
-function programFor(gl) {
-  function shader(kind,src) {
-    const s=gl.createShader(kind);gl.shaderSource(s,src);gl.compileShader(s);
-    if (!gl.getShaderParameter(s,gl.COMPILE_STATUS)) throw new Error('Shader no disponible');
-    return s;
-  }
-  const vertexShader=shader(gl.VERTEX_SHADER,vertex), fragmentShader=shader(gl.FRAGMENT_SHADER,fragment);
-  const program=gl.createProgram();gl.attachShader(program,vertexShader);gl.attachShader(program,fragmentShader);gl.linkProgram(program);
-  gl.deleteShader(vertexShader);gl.deleteShader(fragmentShader);
-  if (!gl.getProgramParameter(program,gl.LINK_STATUS)) throw new Error('WebGL no disponible');
-  return program;
-}
 export async function startViewer(scenes) {
   const canvas=el('pano');
   const gl=canvas.getContext('webgl',{alpha:false,antialias:false,preserveDrawingBuffer:false});

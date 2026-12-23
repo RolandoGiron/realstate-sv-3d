@@ -1,6 +1,60 @@
 const el = id => document.getElementById(id);
 const form = el('lead');
 const fichaPublica = document.querySelector('.ficha[data-casa]');
+const recorrido360 = fichaPublica?.querySelector('[data-recorrido-360]');
+if (recorrido360) {
+  const boton = recorrido360.querySelector('[data-abrir-360]');
+  const panel = recorrido360.querySelector('[data-panel-360]');
+  const aviso = recorrido360.querySelector('[data-estado-360]');
+  let peticion;
+  let visor;
+
+  function cerrar() {
+    peticion?.abort();
+    peticion = undefined;
+    visor?.cerrar();
+    visor = undefined;
+    panel.hidden = true;
+    boton.hidden = false;
+    aviso.textContent = '';
+    boton.focus({ preventScroll: true });
+  }
+
+  function volverAlGuiado(mensaje) {
+    cerrar();
+    aviso.textContent = mensaje + ' Puedes usar el video guiado o ver las fotos.';
+  }
+
+  recorrido360.querySelector('[data-cerrar-360]').addEventListener('click', cerrar);
+  boton.addEventListener('click', async () => {
+    if (peticion) return;
+    const carga = new AbortController();
+    peticion = carga;
+    boton.hidden = true;
+    panel.hidden = false;
+    aviso.textContent = 'Cargando recorrido…';
+    try {
+      const respuesta = await fetch(`/api/casas/${fichaPublica.dataset.casa}/recorrido`, { signal: carga.signal });
+      if (!respuesta.ok) throw new Error();
+      const datos = await respuesta.json();
+      const escena = datos.interactivo?.escenas.find(item => item.tipo === 'video360');
+      if (datos.versionId !== fichaPublica.dataset.version || !escena?.url) throw new Error();
+      const { crearVisorVideo } = await import('/visor-video.js');
+      if (carga.signal.aborted) return;
+      visor = crearVisorVideo(panel, volverAlGuiado);
+      const ambiente = datos.interactivo.ambientes?.find(item => item.recursoId === escena.recursoId);
+      visor.abrir({ ...escena, rumbo: ambiente?.rumbo, inclinacion: ambiente?.inclinacion });
+      aviso.textContent = '';
+      panel.querySelector('[data-cerrar-360]').focus({ preventScroll: true });
+    } catch {
+      if (!carga.signal.aborted) volverAlGuiado('El recorrido 360° no está disponible.');
+    }
+  });
+  window.addEventListener('pagehide', () => {
+    if (peticion) cerrar();
+  });
+}
+
 const abrirVideo = fichaPublica?.querySelector('[data-video]');
 if (abrirVideo) abrirVideo.addEventListener('click', async () => {
   const video = fichaPublica.querySelector('video');
