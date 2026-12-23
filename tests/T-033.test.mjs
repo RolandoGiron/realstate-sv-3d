@@ -1,3 +1,4 @@
+import { obtenerFicha } from '../app/propiedades.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { conPortal } from './ayuda/portal.mjs';
@@ -60,12 +61,30 @@ test('dos enlaces públicos revalidan su HTML y galería sin ejecutar JavaScript
       autorizaciones: { anunciar: true, distribuirMedios: true, recibirContactos: true },
     });
     assert.equal((await leer(a)).html, original.html);
-    await post('/api/admin/revisiones/' + nueva.versionId + '/decision', moderador, {
+    const aprobar = () => post('/api/admin/revisiones/' + nueva.versionId + '/decision', moderador, {
       revision: nueva.revision,
       decision: 'aprobar',
       motivo: 'Revisión de ensayo.',
       comprobaciones: { responsable: true, derechos: true, privacidad: true, ubicacion: true, medios: true },
     });
+    // Publica desde una segunda conexión justo después de leer los textos aprobados.
+    let publicada = false;
+    const intercalar = consulta => async (sql, valores) => {
+      const respuesta = await consulta(sql, valores);
+      if (sql.includes('AS "responsableId"') && !publicada) {
+        await aprobar();
+        publicada = true;
+      }
+      return respuesta;
+    };
+    const db = {
+      query: intercalar(entorno.pool.query),
+      transaction: trabajo => entorno.pool.transaction(q => trabajo(intercalar(q)))
+    };
+    const simultanea = await obtenerFicha(db, ruta(a).split('/').at(-1));
+    assert.equal(publicada, true);
+    assert.equal(simultanea.versionId, a.versionId);
+    assert.equal(simultanea.portada, original.portada);
     const actual = await leer(a);
     assert.equal(actual.version, nueva.versionId);
     assert.match(actual.html, /Jardín &amp; terraza/);
@@ -78,3 +97,20 @@ test('dos enlaces públicos revalidan su HTML y galería sin ejecutar JavaScript
     assert.deepEqual(await leer(b), otra);
   }),
 );
+
+test('galería con dos fotos, una con solo miniatura', { skip: sinBase }, async () =>
+  conPortal(async ({ pool, casas: [a], request }) => {
+    const { rows: [foto] } = await pool.query('SELECT medio_id, variantes FROM fotos_procesadas WHERE version_id=$1', [a.versionId]);
+    await pool.query("UPDATE fotos_procesadas SET variantes=variantes-'portada' WHERE medio_id=$1", [foto.medio_id]);
+    const { rows: [segunda] } = await pool.query(`
+      INSERT INTO medios(casa_id,cuenta_id,version_id,tipo,nombre,bytes,clave,carga_id,estado,creado_en,actualizado_en)
+      SELECT casa_id,cuenta_id,version_id,tipo,nombre,bytes,clave||'-2',carga_id,estado,creado_en,actualizado_en
+      FROM medios WHERE id=$1 RETURNING id`, [foto.medio_id]);
+    await pool.query('INSERT INTO fotos_procesadas VALUES ($1,$2,$3,$4)', [segunda.id,a.versionId,'e'.repeat(64),foto.variantes]);
+    await pool.query('INSERT INTO galeria_fotos VALUES ($1,$2,1,false)', [a.versionId,segunda.id]);
+    const { alias } = await (await request('/api/casas/' + a.casaId)).json();
+    const html = await (await request('/casas/' + alias)).text();
+    const fotos = [...html.matchAll(/<img[^>]*src="([^"]+)"/g)].map(m => m[1]);
+    assert.deepEqual(fotos.map(url => url.split('/').at(-1)), [foto.medio_id,segunda.id]);
+    for (const url of fotos) assert.equal((await request(url)).status, 200);
+  }));

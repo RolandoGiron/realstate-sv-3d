@@ -926,27 +926,31 @@ export async function clavePortadaPublica(db, casaId, versionId) {
 
 
 export async function obtenerFicha(db, alias) {
-  const { rows: [anuncio] } = await db.query('SELECT casa_id FROM anuncios WHERE alias=$1', [alias]);
-  if (!anuncio) throw new PublicError(404, 'Casa no encontrada.');
-  const casa = vistaPublicaCasa(await obtenerCasaPublica(db, anuncio.casa_id));
-  const { rows: [detalle] } = await db.query(`
-    SELECT c.operacion, c."importeCentavos", COALESCE(c.aprobada_en, c.actualizado_en) AS fecha,
-      ARRAY(SELECT medio_id FROM (${fotosVisibles}) galeria) AS fotos,
-      video.salidas IS NOT NULL AS video
-    ${mediosCatalogo}
-    WHERE c."casaId"=$1 AND c."versionId"=$2 AND ${clavePortada} IS NOT NULL`,
-    [casa.casaId, casa.versionId]);
-  if (!detalle) throw new PublicError(404, 'Casa no encontrada.');
-  const fotos = detalle.fotos.map(id => `/api/casas/${casa.casaId}/fotos/${casa.versionId}/${id}`);
-  const portada = fotos[0] ?? `/api/casas/${casa.casaId}/portada/${casa.versionId}`;
-  return { ...casa, operacion: detalle.operacion, importeCentavos: Number(detalle.importeCentavos),
-    fecha: detalle.fecha, fotos, portada, video: detalle.video };
+  // Lee texto y medios con la misma instantánea si se aprueba una versión en paralelo.
+  return db.transaction(async query => {
+    await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+    const { rows: [anuncio] } = await query('SELECT casa_id FROM anuncios WHERE alias=$1', [alias]);
+    if (!anuncio) throw new PublicError(404, 'Casa no encontrada.');
+    const casa = vistaPublicaCasa(await obtenerCasaPublica({ query }, anuncio.casa_id));
+    const { rows: [detalle] } = await query(`
+      SELECT c.operacion, c."importeCentavos", COALESCE(c.aprobada_en, c.actualizado_en) AS fecha,
+        ARRAY(SELECT medio_id FROM (${fotosVisibles}) galeria) AS fotos,
+        video.salidas IS NOT NULL AS video
+      ${mediosCatalogo}
+      WHERE c."casaId"=$1 AND c."versionId"=$2 AND ${clavePortada} IS NOT NULL`,
+      [casa.casaId, casa.versionId]);
+    if (!detalle) throw new PublicError(404, 'Casa no encontrada.');
+    const fotos = detalle.fotos.map(id => `/api/casas/${casa.casaId}/fotos/${casa.versionId}/${id}`);
+    const portada = fotos[0] ?? `/api/casas/${casa.casaId}/portada/${casa.versionId}`;
+    return { ...casa, operacion: detalle.operacion, importeCentavos: Number(detalle.importeCentavos),
+      fecha: detalle.fecha, fotos, portada, video: detalle.video };
+  });
 }
 
 export async function claveFotoPublica(db, casaId, versionId, medioId) {
   if (![casaId,versionId,medioId].every(id => patronUuid.test(id))) throw new PublicError(404, 'Foto no encontrada.');
   const { rows: [foto] } = await db.query(`
-    SELECT galeria.variantes#>>'{portada,clave}' AS clave
+    SELECT COALESCE(galeria.variantes#>>'{portada,clave}', galeria.variantes#>>'{miniatura,clave}') AS clave
     ${mediosCatalogo}
     JOIN LATERAL (${fotosVisibles}) galeria ON galeria.medio_id=$3
     WHERE c."casaId"=$1 AND c."versionId"=$2`, [casaId,versionId,medioId]);
