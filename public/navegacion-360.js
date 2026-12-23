@@ -31,6 +31,8 @@ export function iniciarNavegacion360(panel, datos, { avisar, alFallar, obtenerFu
   let seleccionado;
   let salto;
   let cerrado = false;
+  let fuenteActiva;
+  let temporizador;
 
   function actualizarPuntos(mirada) {
     for (const [boton, enlace] of puntos) {
@@ -71,36 +73,72 @@ export function iniciarNavegacion360(panel, datos, { avisar, alFallar, obtenerFu
     lista.hidden = !lista.childElementCount;
   }
 
+  function programarRenovacion() {
+    clearTimeout(temporizador);
+    const vence = Date.parse(fuenteActiva?.venceEnUTC);
+    if (!Number.isFinite(vence) || cerrado) return;
+    const restante = vence - Date.now();
+    const margen = Math.min(10000, Math.max(500, restante / 3));
+    temporizador = setTimeout(renovar, Math.max(0, restante - margen));
+  }
+
+  async function renovar() {
+    salto?.abort();
+    const pendiente = new AbortController();
+    salto = pendiente;
+    let candidato;
+    try {
+      if (Date.parse(fuenteActiva.venceEnUTC) <= Date.now()) throw new Error('El enlace venció.');
+      const escena = escenas.get(seleccionado.recursoId);
+      const fuente = await obtenerFuente(escena, pendiente.signal);
+      candidato = await prepararVideo360(fuente.url, Math.floor(visor.tiempoActual() * 1000), pendiente.signal);
+      if (pendiente.signal.aborted) {
+        liberarVideo(candidato);
+        return;
+      }
+      visor.cambiar(candidato, seleccionado, { conservarMirada: true });
+      fuenteActiva = fuente;
+      programarRenovacion();
+    } catch {
+      if (candidato) liberarVideo(candidato);
+      if (!pendiente.signal.aborted && !cerrado) alFallar('El permiso para el recorrido 360° cambió.');
+    }
+  }
+
   async function navegar(ambiente, inicial = false) {
+    clearTimeout(temporizador);
     salto?.abort();
     const pendiente = new AbortController();
     salto = pendiente;
     const escena = escenas.get(ambiente?.recursoId);
     if (!escena) {
       avisar('El ambiente ya no está disponible.');
+      programarRenovacion();
       return false;
     }
     avisar('Abriendo ' + (ambiente.nombre || 'el recorrido') + '…');
     let candidato;
     try {
-      const url = await obtenerFuente(escena, pendiente.signal);
+      const fuente = await obtenerFuente(escena, pendiente.signal);
       if (pendiente.signal.aborted) return false;
       if (inicial && !ambiente.tiempoMs) {
         seleccionado = ambiente;
         mostrarAmbiente(ambiente);
-        visor.abrir({ url, rumbo: ambiente.rumbo, inclinacion: ambiente.inclinacion });
+        visor.abrir({ url: fuente.url, rumbo: ambiente.rumbo, inclinacion: ambiente.inclinacion });
       } else {
-        candidato = await prepararVideo360(url, ambiente.tiempoMs ?? 0, pendiente.signal);
+        candidato = await prepararVideo360(fuente.url, ambiente.tiempoMs ?? 0, pendiente.signal);
         if (pendiente.signal.aborted) {
           liberarVideo(candidato);
           return false;
         }
-        visor.cambiar(candidato, ambiente, inicial ? false : undefined);
+        visor.cambiar(candidato, ambiente, { reanudar: inicial ? false : undefined });
         candidato = undefined;
         seleccionado = ambiente;
         mostrarAmbiente(ambiente);
         visor.redibujar();
       }
+      fuenteActiva = fuente;
+      programarRenovacion();
       avisar('');
       if (!inicial) titular.focus({ preventScroll: true });
       return true;
@@ -109,6 +147,7 @@ export function iniciarNavegacion360(panel, datos, { avisar, alFallar, obtenerFu
       if (pendiente.signal.aborted || cerrado) return false;
       if (inicial) throw error;
       avisar('No se pudo abrir el destino. Sigue disponible ' + (seleccionado?.nombre || 'el recorrido actual') + '.');
+      programarRenovacion();
       return false;
     }
   }
@@ -118,9 +157,9 @@ export function iniciarNavegacion360(panel, datos, { avisar, alFallar, obtenerFu
       const primera = [...ambientes.values()].find(ambiente => escenas.has(ambiente.recursoId));
       return navegar(primera ?? { recursoId: escenas.keys().next().value, tiempoMs: 0 }, true);
     },
-    tiempoActual: visor.tiempoActual,
     cerrar() {
       cerrado = true;
+      clearTimeout(temporizador);
       salto?.abort();
       visor.cerrar();
       capa.replaceChildren();

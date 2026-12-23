@@ -9,11 +9,15 @@ const villa = '11111111-1111-1111-1111-111111111111';
 
 export const sinChromium = !(process.env.T034_CHROME && process.env.T034_PLAYWRIGHT);
 
-export async function conVisor360(trabajo, opciones = {}, escenasDePrueba) {
+export async function conVisor360(trabajo, opciones = {}, escenasDePrueba, renovar) {
   const video = execFileSync('ffmpeg', ['-nostdin','-v','error','-f','lavfi','-i',
     'testsrc2=size=320x160:rate=24','-t','5','-c:v','libx264','-threads','1','-pix_fmt','yuv420p',
     '-movflags','frag_keyframe+empty_moov','-f','mp4','pipe:1'], { timeout: 15000 });
   let ilegible = false;
+  const interactivo = escenasDePrueba ?? {
+    escenas: [{ recursoId: 'video-sintetico', tipo: 'video360', url: '/esferico.mp4' }],
+    ambientes: [{ recursoId: 'video-sintetico', rumbo: 37, inclinacion: 12 }]
+  };
   const servidor = createServer((req, res) => {
     const path = new URL(req.url, 'http://127.0.0.1').pathname;
     if (path === '/') {
@@ -31,10 +35,16 @@ export async function conVisor360(trabajo, opciones = {}, escenasDePrueba) {
     }
     if (path === `/api/casas/${villa}/recorrido`) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ versionId: 'version-1', guiado: null, interactivo: escenasDePrueba ?? {
-        escenas: [{ recursoId: 'video-sintetico', tipo: 'video360', url: ilegible ? '/ilegible.mp4' : '/esferico.mp4' }],
-        ambientes: [{ recursoId: 'video-sintetico', rumbo: 37, inclinacion: 12 }]
-      } }));
+      const escenas = interactivo.escenas.map(({ recursoId, tipo }) => ({ recursoId, tipo }));
+      return res.end(JSON.stringify({ versionId: 'version-1', guiado: null, interactivo: { ...interactivo, escenas } }));
+    }
+    const autorizacion = /^\/api\/casas\/[^/]+\/recorrido\/recursos\/([^/]+)$/.exec(path);
+    if (req.method === 'POST' && autorizacion) {
+      const escena = interactivo.escenas.find(fila => fila.recursoId === autorizacion[1]);
+      if (!escena) return res.writeHead(404).end();
+      const { estado = 200, venceEnUTC } = renovar?.() ?? {};
+      res.writeHead(estado, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ url: ilegible ? '/ilegible.mp4' : escena.url, venceEnUTC }));
     }
     if (path === '/ilegible.mp4') {
       res.writeHead(200, { 'Content-Type': 'video/mp4' });

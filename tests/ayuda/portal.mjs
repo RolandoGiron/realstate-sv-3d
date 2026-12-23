@@ -10,10 +10,10 @@ export function conPortal(trabajo, { prepararVideo, leerMedio, esperaMedioMs,
   return conEntorno(async (e) => {
     const imagenes = new Map();
     const almacenamiento = {
-      async crearLecturaTemporal({ tipo, clave }) {
+      async crearLecturaTemporal({ tipo, clave, ttlSegundos }) {
         assert.equal(tipo, 'derivados');
         assert.ok(clave.startsWith('ensayo/'));
-        return imagenes.has(clave) ? { url: 'data:image/jpeg;base64,' + imagenes.get(clave) } : leerMedio(clave);
+        return imagenes.has(clave) ? { url: 'data:image/jpeg;base64,' + imagenes.get(clave) } : leerMedio(clave, ttlSegundos);
       },
     };
     const casas = [];

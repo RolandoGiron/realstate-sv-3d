@@ -38,13 +38,20 @@ if (recorrido360) {
       if (!respuesta.ok) throw new Error();
       const datos = await respuesta.json();
       const escena = datos.interactivo?.escenas.find(item => item.tipo === 'video360');
-      if (datos.versionId !== fichaPublica.dataset.version || !escena?.url) throw new Error();
+      if (datos.versionId !== fichaPublica.dataset.version || !escena) throw new Error();
       const { iniciarNavegacion360 } = await import('/navegacion-360.js');
       if (carga.signal.aborted) return;
       visor = iniciarNavegacion360(panel, datos.interactivo, {
         avisar: texto => { aviso.textContent = texto; },
         alFallar: volverAlGuiado,
-        obtenerFuente: item => item.url
+        async obtenerFuente(item, signal) {
+          const recurso = await fetch(`/api/casas/${fichaPublica.dataset.casa}/recorrido/recursos/${item.recursoId}`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ versionId: datos.versionId }), signal
+          });
+          if (!recurso.ok) throw new Error('El permiso para el video 360° cambió.');
+          return recurso.json();
+        }
       });
       await visor.abrir();
       if (carga.signal.aborted) return;

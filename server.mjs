@@ -1,9 +1,9 @@
 import { bandejaCasa, cambiarSolicitud, avisarRetiro } from './app/bandeja.mjs';
 import { datosAmbientes, guardarAmbientes, leerAmbientes } from './app/ambientes.mjs';
-import { aplicarCambioPremium, consultarSolicitudesPremium, solicitarPremium,
+import { aplicarCambioPremium, consultarSolicitudesPremium, resolverAcceso, solicitarPremium,
   listarSolicitudesPremium, pedirCorreccionPremium } from './app/premium.mjs';
 import { horariosCasa, registrarSolicitudCasa } from './app/solicitudes.mjs';
-import { consultarRecorrido } from './app/recorrido.mjs';
+import { autorizarRecursoRecorrido, consultarRecorrido } from './app/recorrido.mjs';
 import { paginaCatalogo, paginaFicha } from './app/catalogo.mjs';
 import { limitesMedios, metricasMedios } from './app/consumo-medios.mjs';
 import { Readable, Transform } from 'node:stream';
@@ -407,6 +407,16 @@ export function createApp(settings = readSettings(), {
         });
         return json(res, 200, resultado);
       }
+      const recursoRecorrido = /^\/api\/casas\/([^/]+)\/recorrido\/recursos\/([^/]+)$/.exec(path);
+      if (req.method === 'POST' && recursoRecorrido) {
+        if (!origenPermitido(req, { requerido: true })) {
+          throw new PublicError(403, 'Abre el recorrido desde la ficha.');
+        }
+        const input = await body(req);
+        const acceso = await obtenerPool().transaction(consulta =>
+          autorizarRecursoRecorrido(consulta, almacen, recursoRecorrido[1], recursoRecorrido[2], input, clock));
+        return json(res, 200, acceso);
+      }
       if (req.method === 'GET' || req.method === 'HEAD') {
         if (path === '/api/casas' || path === '/catalogo' || (path === '/' && !house.demostracion)) {
           let resultado, error;
@@ -425,6 +435,10 @@ export function createApp(settings = readSettings(), {
         const ficha = /^\/casas\/([a-z0-9-]{3,80})$/.exec(path);
         if (ficha) {
           const casa = await obtenerFicha(obtenerPool(), ficha[1]);
+          if (casa.video && almacen) {
+            const acceso = await resolverAcceso(casa.casaId, clock(), obtenerPool());
+            casa.interactivo = acceso.versionId === casa.versionId && acceso.acceso.interactivo;
+          }
           const documento = paginaFicha(casa, house.visitas, settings.origin);
           res.writeHead(200, { ...privateHeaders, 'Content-Type': 'text/html; charset=utf-8' });
           return res.end(req.method === 'HEAD' ? undefined : documento);
@@ -449,7 +463,7 @@ export function createApp(settings = readSettings(), {
         const recorrido = /^\/api\/casas\/([^/]+)\/recorrido(?:\/([^/]+)\/(guiado|portada))?$/.exec(path);
         if (recorrido) {
           const [, casaId, version, variante] = recorrido;
-          const { manifiesto, video } = await consultarRecorrido(obtenerPool(), casaId, version);
+          const { manifiesto, video } = await consultarRecorrido(obtenerPool(), casaId, version, clock());
           if (!variante) return json(res, 200, manifiesto);
           const clave = video[variante]?.clave;
           if (!clave) throw new PublicError(404, 'Video no disponible.');

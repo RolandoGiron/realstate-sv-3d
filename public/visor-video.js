@@ -263,8 +263,15 @@ export function crearVisorVideo(panel, alFallar, alDibujar = () => {}) {
       video.src = url;
       video.load();
     },
-    cambiar(nuevo, { rumbo = 0, inclinacion = 0 }, reanudar = !video.paused) {
-      prepararTextura(rumbo, inclinacion);
+    cambiar(nuevo, { rumbo = 0, inclinacion = 0 }, { reanudar = !video.paused, conservarMirada = false } = {}) {
+      if (!conservarMirada) prepararTextura(rumbo, inclinacion);
+      else {
+        imagen = false;
+        ancho = alto = 0;
+        if (Math.abs(nuevo.currentTime - video.currentTime) > 0.15) {
+          nuevo.currentTime = Math.min(video.currentTime, nuevo.duration - 0.001);
+        }
+      }
       detenerFotogramas();
       eventosFuente.abort();
       liberarVideo(video);
@@ -275,7 +282,8 @@ export function crearVisorVideo(panel, alFallar, alDibujar = () => {}) {
       fotograma();
       if (reanudar) video.play().catch(() => {});
     },
-    tiempoActual: () => video.currentTime,
+    tiempoActual: () => Number.isFinite(video.duration)
+      ? Math.min(video.currentTime, Math.max(0, video.duration - 0.002)) : video.currentTime,
     redibujar: dibujar,
     cerrar() {
       if (eventos.signal.aborted) return;
