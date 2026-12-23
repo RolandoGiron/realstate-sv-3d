@@ -1,6 +1,5 @@
 import { identity, programFor } from './proyeccion.js';
-
-const rad = grados => grados * Math.PI / 180;
+import { ajustarCampo, girar, miradaInicial, radianes } from './mirada.js';
 
 export function crearVisorVideo(panel, alFallar) {
   const canvas = panel.querySelector('canvas');
@@ -33,8 +32,8 @@ export function crearVisorVideo(panel, alFallar) {
   const porFotograma = typeof video.requestVideoFrameCallback === 'function';
   let callback = null;
   let imagen = false;
-  let rumbo = 0;
-  let inclinacion = 0;
+  let centro = miradaInicial();
+  let mirada = { ...centro };
   let ancho = 0;
   let alto = 0;
   let textura;
@@ -48,10 +47,10 @@ export function crearVisorVideo(panel, alFallar) {
       canvas.width = w;
       canvas.height = h;
     }
-    const campo = Math.tan(rad(75) / 2);
+    const campo = Math.tan(radianes(mirada.campo) / 2);
     gl.viewport(0, 0, w, h);
     gl.uniform4f(optica, campo * w / h, campo, 0, 0);
-    gl.uniform2f(angulos, rad(rumbo), rad(inclinacion));
+    gl.uniform2f(angulos, mirada.giro, mirada.inclinacion);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
@@ -116,6 +115,70 @@ export function crearVisorVideo(panel, alFallar) {
   }, opciones);
   tiempo.addEventListener('input', () => { video.currentTime = Number(tiempo.value); }, opciones);
 
+  function desplazar(horizontal, vertical) {
+    girar(mirada, horizontal, vertical);
+    dibujar();
+  }
+  function zoom(campo) {
+    ajustarCampo(mirada, campo);
+    dibujar();
+  }
+  function centrar() {
+    mirada = { ...centro };
+    dibujar();
+  }
+  const acciones = {
+    izquierda: () => desplazar(-radianes(23)),
+    derecha: () => desplazar(radianes(23)),
+    acercar: () => zoom(mirada.campo - 5), alejar: () => zoom(mirada.campo + 5), centrar
+  };
+  for (const boton of panel.querySelectorAll('[data-vista-360]')) {
+    boton.addEventListener('click', acciones[boton.getAttribute('data-vista-360')], opciones);
+  }
+  const teclas = {
+    ArrowLeft: () => desplazar(-0.12),
+    ArrowRight: () => desplazar(0.12),
+    ArrowUp: () => desplazar(0, 0.12),
+    ArrowDown: () => desplazar(0, -0.12),
+    '+': acciones.acercar, '=': acciones.acercar, '-': acciones.alejar, Home: centrar
+  };
+  canvas.addEventListener('keydown', evento => {
+    if (!Object.hasOwn(teclas, evento.key)) return;
+    evento.preventDefault();
+    teclas[evento.key]();
+  }, opciones);
+  canvas.addEventListener('wheel', evento => {
+    if (!imagen || !evento.deltaY) return;
+    evento.preventDefault();
+    zoom(mirada.campo + Math.sign(evento.deltaY) * 5);
+  }, { ...opciones, passive: false });
+
+  const punteros = new Map();
+  function distancia() {
+    const [a,b] = punteros.values();
+    return b ? Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) : 0;
+  }
+  canvas.addEventListener('pointerdown', evento => {
+    if (evento.button !== 0 || punteros.size === 2) return;
+    canvas.setPointerCapture(evento.pointerId);
+    punteros.set(evento.pointerId, evento);
+  }, opciones);
+  canvas.addEventListener('pointermove', evento => {
+    const previo = punteros.get(evento.pointerId);
+    if (!previo) return;
+    const anterior = distancia();
+    punteros.set(evento.pointerId, evento);
+    if (punteros.size === 2) {
+      const actual = distancia();
+      if (anterior > 1 && actual > 1) zoom(mirada.campo * anterior / actual);
+    } else {
+      desplazar((previo.clientX - evento.clientX) * 0.005, (evento.clientY - previo.clientY) * 0.005);
+    }
+  }, opciones);
+  for (const nombre of ['pointercancel', 'lostpointercapture', 'pointerup']) {
+    canvas.addEventListener(nombre, evento => punteros.delete(evento.pointerId), opciones);
+  }
+
   const tamano = new ResizeObserver(dibujar);
   tamano.observe(canvas);
   return {
@@ -134,21 +197,20 @@ export function crearVisorVideo(panel, alFallar) {
       ancho = alto = 0;
       reproducir.disabled = true;
       tiempo.disabled = true;
-      rumbo = norte;
-      inclinacion = altura;
+      centro = miradaInicial(norte, altura);
+      centrar();
       video.crossOrigin = 'anonymous';
       video.playsInline = true;
       video.src = url;
       video.load();
     },
-    orientar(norte, altura) {
-      rumbo = norte;
-      inclinacion = altura;
-      dibujar();
-    },
     cerrar() {
       if (eventos.signal.aborted) return;
       eventos.abort();
+      for (const id of punteros.keys()) {
+        if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
+      }
+      punteros.clear();
       detenerFotogramas();
       tamano.disconnect();
       video.pause();

@@ -77,3 +77,5 @@ header{background:var(--cream)}.top{display:flex;align-items:center;justify-cont
 .controles-360 { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-block: 12px; }
 .controles-360 label { display: grid; flex: 1; gap: 4px; min-width: 180px; }
 .controles-360 input { width: 100%; }
+
+[data-panel-360] canvas { touch-action: none; cursor: grab; }

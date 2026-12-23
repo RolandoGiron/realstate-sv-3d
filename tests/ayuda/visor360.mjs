@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { vistaVideo360 } from '../../app/catalogo.mjs';
 
-const archivos = new Set(['/casa.js','/casa.css','/visor-video.js','/proyeccion.js']);
+const archivos = new Set(['/casa.js','/casa.css','/visor-video.js','/proyeccion.js','/mirada.js']);
 const villa = '11111111-1111-1111-1111-111111111111';
 
 export const sinChromium = !(process.env.T034_CHROME && process.env.T034_PLAYWRIGHT);

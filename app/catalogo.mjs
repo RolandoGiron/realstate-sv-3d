@@ -73,12 +73,19 @@ export function vistaVideo360() {
   return `<section class="video-publico" data-recorrido-360 aria-label="Recorrido 360°">
     <button class="button primary" type="button" data-abrir-360>Recorrer en 360°</button>
     <div data-panel-360 hidden>
-      <canvas aria-label="Panorama del video" tabindex="0"></canvas>
+      <canvas aria-label="Panorama del video. Usa las flechas para mirar y más o menos para el zoom." tabindex="0"></canvas>
       <video hidden playsinline preload="none"></video>
       <div class="controles-360">
         <button type="button" data-reproducir-360 disabled>Reproducir</button>
         <label>Posición del video<input type="range" min="0" max="0" step="any" value="0" data-tiempo-360 disabled></label>
         <button type="button" data-cerrar-360>Cerrar recorrido</button>
+      </div>
+      <div class="controles-360" role="group" aria-label="Mirada y zoom">
+        <button type="button" data-vista-360="izquierda">Girar a la izquierda</button>
+        <button type="button" data-vista-360="derecha">Girar a la derecha</button>
+        <button type="button" data-vista-360="acercar">Acercar</button>
+        <button type="button" data-vista-360="alejar">Alejar</button>
+        <button type="button" data-vista-360="centrar">Centrar vista</button>
       </div>
     </div>
     <p role="status" data-estado-360></p>

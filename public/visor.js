@@ -1,7 +1,7 @@
 import { identity, programFor } from './proyeccion.js';
+import { miradaInicial, girar, ajustarCampo, radianes as rad } from './mirada.js';
 
 const el=id=>document.getElementById(id);
-const clamp=(v,min,max)=>Math.max(min,Math.min(max,v));
 
 export async function startViewer(scenes) {
   const canvas=el('pano');
@@ -13,7 +13,8 @@ export async function startViewer(scenes) {
   const uniform=name=>gl.getUniformLocation(program,name);
   const optics=uniform('optics'),rotation=uniform('rotation'),angles=uniform('angles');
   gl.uniform1i(uniform('pano'),0);
-  let tex, index=0, yaw=0, pitch=0, fov=75, active=false, session=null, space, layer, loading=0;
+  let mirada = miradaInicial();
+  let tex, index=0, active=false, session=null, space, layer, loading=0;
   const maxTexture=gl.getParameter(gl.MAX_TEXTURE_SIZE);
   const cancelPointers=new Map();
   function draw(x,y,ox,oy,matrix,heading,tilt) {
@@ -25,13 +26,13 @@ export async function startViewer(scenes) {
     const w=Math.max(1,Math.round(canvas.clientWidth*ratio)), h=Math.max(1,Math.round(canvas.clientHeight*ratio));
     if (canvas.width!==w || canvas.height!==h) {canvas.width=w;canvas.height=h;}
     gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,w,h);
-    const tan=Math.tan(fov*Math.PI/360);draw(tan*w/h,tan,0,0,identity,yaw,pitch);
+    const tan=Math.tan(rad(mirada.campo)/2);draw(tan*w/h,tan,0,0,identity,mirada.giro,mirada.inclinacion);
   }
   function display(value) {
     active=value;canvas.hidden=!value;el('backdrop').hidden=value;el('launch').hidden=value;el('tour-tools').hidden=!value;
     if (!value) cancelPointers.clear();
   }
-  function reset() {yaw=scenes[index].rumbo*Math.PI/180;pitch=0;fov=75;render();}
+  function reset() {mirada=miradaInicial(scenes[index].rumbo);render();}
   function close() {
     loading++; if (session) session.end().catch(()=>{});
     display(false);if (tex) gl.deleteTexture(tex);tex=null;
@@ -67,13 +68,12 @@ export async function startViewer(scenes) {
       close();el('tour-msg').textContent='El panorama no se pudo cargar. La fotografía sigue disponible.';throw e;
     }
   }
-  const rad=n=>n*Math.PI/180;
-  function move(dx,dy) {yaw+=dx;pitch=clamp(pitch+dy,-1.48,1.48);render();}
+  function move(dx,dy) {girar(mirada,dx,dy);render();}
   el('left').onclick=()=>move(-rad(23),0);el('right').onclick=()=>move(rad(23),0);
   el('reset-view').onclick=reset;el('close-view').onclick=close;
   canvas.onkeydown=e=>{
     const commands={ArrowLeft:()=>move(-.12,0),ArrowRight:()=>move(.12,0),ArrowUp:()=>move(0,.12),ArrowDown:()=>move(0,-.12),
-      '+':()=>{fov=clamp(fov-5,35,100);render();},'-':()=>{fov=clamp(fov+5,35,100);render();},Home:reset,Escape:close};
+      '+':()=>{ajustarCampo(mirada,mirada.campo-5);render();},'-':()=>{ajustarCampo(mirada,mirada.campo+5);render();},Home:reset,Escape:close};
     if(commands[e.key]) {e.preventDefault();commands[e.key]();}
   };
   canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);cancelPointers.set(e.pointerId,[e.clientX,e.clientY]);};
@@ -81,7 +81,7 @@ export async function startViewer(scenes) {
   canvas.onpointermove=e=>{
     const before=cancelPointers.get(e.pointerId);if(!before)return;
     const d0=distance();cancelPointers.set(e.pointerId,[e.clientX,e.clientY]);
-    if(cancelPointers.size===2) {const d1=distance();if(d0>1&&d1>1)fov=clamp(fov*d0/d1,35,100);render();}
+    if(cancelPointers.size===2) {const d1=distance();if(d0>1&&d1>1)ajustarCampo(mirada,mirada.campo*d0/d1);render();}
     else {move((before[0]-e.clientX)*.005,(e.clientY-before[1])*.005);}
   };
   canvas.onlostpointercapture=canvas.onpointercancel=canvas.onpointerup=e=>cancelPointers.delete(e.pointerId);
