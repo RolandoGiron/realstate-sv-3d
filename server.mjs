@@ -163,7 +163,7 @@ export function createApp(settings = readSettings(), {
   const almacen = almacenamiento;
   const limitesCarga = limitesMedios();
   const csp = politicaCsp(settings.r2);
-  const html = page(settings);
+  const html = page({ ...settings, accesoCatalogo: Boolean(cuentasPool || process.env.DATABASE_URL) });
   const htmlRegistro = registroPage(settings);
   const htmlIngresar = ingresarPage(settings);
   const transportePorDefecto = settings.smtpUrl
@@ -347,7 +347,7 @@ export function createApp(settings = readSettings(), {
         }
       }
       if (req.method === 'GET' || req.method === 'HEAD') {
-        if (path === '/api/casas' || (path === '/' && !house.demostracion)) {
+        if (path === '/api/casas' || path === '/catalogo' || (path === '/' && !house.demostracion)) {
           let resultado, error;
           try {
             resultado = await listarCatalogo(obtenerPool(), url.searchParams);
@@ -359,7 +359,7 @@ export function createApp(settings = readSettings(), {
             return json(res, 200, resultado);
           }
           res.writeHead(error?.status ?? 200, { ...privateHeaders, 'Content-Type': 'text/html; charset=utf-8' });
-          return res.end(req.method === 'HEAD' ? undefined : paginaCatalogo(resultado, error?.message));
+          return res.end(req.method === 'HEAD' ? undefined : paginaCatalogo(resultado, error?.message, path));
         }
         const ficha = /^\/casas\/([a-z0-9-]{3,80})$/.exec(path);
         if (ficha) {

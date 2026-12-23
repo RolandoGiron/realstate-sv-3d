@@ -44,7 +44,7 @@ function compose(args, variables, timeout = 60_000, files = [composeFile]) {
   }
   // Un archivo de entorno vacío evita leer el .env local; se descartan las variables
   // heredadas del shell para que cada caso reciba solo las suyas.
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(SITE_DOMAIN|APP_IMAGE|COMPOSE_|POSTGRES_|TRAEFIK_NETWORK)/.test(key)));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(SITE_DOMAIN|APP_IMAGE|COMPOSE_|POSTGRES_|TRAEFIK_NETWORK|MEDIOS_)/.test(key)));
   return spawnSync(docker, ['compose', ...files.flatMap(file => ['-f', file]), '--env-file', join(temp, 'vacia.env'), ...args],
     { cwd: root, env: { ...env, ...variables }, encoding: 'utf8', windowsHide: true, timeout });
 }
@@ -101,7 +101,10 @@ test('la configuración resuelta publica solo Traefik de ensayo y conserva la im
   assert.equal(config.name, project);
   assert.equal(app.image, image);
   assert.equal(app.pull_policy, 'never');
-  assert.deepEqual(app.environment, { SITE_ORIGIN: 'https://' + domain, TRUST_CADDY: '1' });
+  assert.deepEqual(app.environment, {
+    SITE_ORIGIN: 'https://' + domain, TRUST_CADDY: '1',
+    MEDIOS_MAX_MIB_TOTAL: '6000', MEDIOS_MAX_MIB_CUENTA: '1200', MEDIOS_CARGAS_SIMULTANEAS: '3'
+  });
   assert.equal(app.user, undefined);
   assert.equal(app.ports, undefined);
   assert.ok(app.volumes.some(mount => mount.type === 'volume' && mount.source === 'casa_data' && mount.target === '/app/data'));

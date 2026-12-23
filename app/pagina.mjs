@@ -461,7 +461,7 @@ export function formularioContacto(house, privacy = '', agenda = true, destino =
 <noscript><p>Activa JavaScript para reservar o registrar tus datos.${house.correoContacto?' También puedes escribir a '+esc(house.correoContacto)+'.':''}</p></noscript></div>`;
 }
 
-export function page({house,origin}) {
+export function page({house,origin, accesoCatalogo = false}) {
   const title = esc(house.titulo);
   const preview = house.demostracion ? 'Demostración · ' : '';
   const photo = esc(house.portada);
@@ -478,7 +478,7 @@ ${house.demostracion ? '<meta name="robots" content="noindex,nofollow">' : ''}
 <meta name="theme-color" content="#213d33"><link rel="stylesheet" href="/casa.css"><script type="module" src="/casa.js"></script></head><body>
 <a class="skip" href="#visita">Ir a contacto y visitas</a>
 <header><div class="wrap top"><a class="brand" href="#inicio"><i class="brand-mark" aria-hidden="true"></i>Casa Abierta</a>
-<nav aria-label="Navegación"><a href="#recorrido">Recorrido</a><a href="#visita">Visitas</a><button class="share" id="share" type="button">Compartir <span aria-hidden="true">↗</span></button></nav></div></header>
+<nav aria-label="Navegación">${accesoCatalogo ? '<a href="/catalogo">Catálogo</a>' : ''}<a href="#recorrido">Recorrido</a><a href="#visita">Visitas</a><button class="share" id="share" type="button">Compartir <span aria-hidden="true">↗</span></button></nav></div></header>
 <main id="inicio"><section class="hero" aria-labelledby="title">
 <img fetchpriority="high" class="hero-photo" src="${photo}" alt="${house.demostracion?'Interior de una casa de muestra':title}">
 <div class="shade"></div><div class="wrap hero-inner">
