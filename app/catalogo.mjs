@@ -1,3 +1,4 @@
+import { responsableConsentimientoCasa } from './config.mjs';
 import { DEPARTAMENTOS_SV } from './territorio.mjs';
 import { esc, formularioContacto } from './pagina.mjs';
 import { etiquetaOperacion, formatearImporte } from '../public/moneda.js';
@@ -102,7 +103,7 @@ export function paginaFicha(casa) {
     </section>` : ''}
     <section class="contacto-ficha" aria-labelledby="contactar-titulo">
       <h2 id="contactar-titulo">Contactar al anunciante</h2>
-      ${formularioContacto({ responsable: 'la persona responsable de esta casa' }, '', false, '/api/casas/' + casa.casaId + '/solicitudes')}
+      ${formularioContacto({ responsable: responsableConsentimientoCasa }, '', false, '/api/casas/' + casa.casaId + '/solicitudes')}
     </section>
   </article>`, '<script type="module" src="/casa.js"></script>');
 }

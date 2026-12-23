@@ -11,6 +11,7 @@ import {
 export const root = fileURLToPath(new URL('../', import.meta.url));
 export const zone = 'America/El_Salvador';
 export const consentVersion = 'casa-v1';
+export const responsableConsentimientoCasa = 'la persona responsable de esta casa';
 
 function requireValue(ok, message) {
   if (!ok) throw new Error(message);

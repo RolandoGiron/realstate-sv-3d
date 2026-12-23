@@ -31,6 +31,7 @@ async function prepararVideo(pool, casa) {
 test('recorrido público con rangos entrega únicamente la guía aprobada', { skip: sinBase }, async t => {
   const datos = Buffer.from('video de ensayo');
   const servidor = createServer((req, res) => {
+    if (req.method !== 'GET') return res.writeHead(403).end();
     if (servirPortada(req, res)) return;
     assert.equal(req.url, '/ensayo/video.mp4');
     if (req.headers.range === 'bytes=2-4') {
@@ -54,6 +55,11 @@ test('recorrido público con rangos entrega únicamente la guía aprobada', { sk
       assert.equal(portada.status, 200);
       assert.equal(portada.headers.get('content-type'), 'image/jpeg');
       assert.deepEqual(Buffer.from(await portada.arrayBuffer()), portadaSintetica);
+      for (const url of [guiado.url, guiado.portada]) {
+        const cabecera = await request(url, { method: 'HEAD' });
+        assert.equal(cabecera.status,200);
+        assert.equal(await cabecera.text(),'');
+      }
       assert.equal((await (await request(ruta(b))).json()).guiado, null);
       const rango = await request(guiado.url, { headers: { range: 'bytes=2-4' } });
       assert.equal(rango.status, 206);
@@ -93,12 +99,14 @@ test('Chromium reproduce, pausa y adelanta la guía desde la ficha', {
   servidor.listen(0, '127.0.0.1');
   await once(servidor, 'listening');
   try {
-    await conPortal(async ({ server, casas, request, configuracionPortal }) => {
+    await conPortal(async ({ server, casas, request, configuracionPortal, pool }) => {
       server.listen(0, '127.0.0.1');
       await once(server, 'listening');
       configuracionPortal.origin = 'http://127.0.0.1:' + server.address().port;
       const {alias} = await (await request('/api/casas/' + casas[0].casaId)).json();
-      await comprobarVideo(configuracionPortal.origin + '/casas/' + alias);
+      const aceptado = await comprobarVideo(configuracionPortal.origin + '/casas/' + alias);
+      const { rows: [consulta] } = await pool.query('SELECT consentimiento, aviso FROM consultas WHERE casa_id=$1', [casas[0].casaId]);
+      assert.deepEqual(consulta, aceptado);
     }, { prepararVideo, leerMedio: clave => ({ url: 'http://127.0.0.1:' + servidor.address().port + '/' + clave }) });
   } finally {
     servidor.close();

@@ -1,6 +1,6 @@
 import { createPool, databaseUrl } from './db.mjs';
 import { createHash } from 'node:crypto';
-import { consentText, consentVersion } from './config.mjs';
+import { consentText, consentVersion, responsableConsentimientoCasa } from './config.mjs';
 import { PublicError, validateEntry } from './registro.mjs';
 import { DEPARTAMENTOS_SV, buscarDepartamento, buscarMunicipio } from './territorio.mjs';
 import { MONEDA, OPERACIONES, analizarImporte, importeDeCentavos, unidadDeOperacion } from '../public/moneda.js';
@@ -778,13 +778,12 @@ export async function registrarContactoCasa(q, casaId, input, ahora) {
   const casa = await obtenerCasaPublica({ query: q }, casaId);
   const entrada = validateEntry(input);
   if (entrada.tipo !== 'contacto') throw new PublicError(422, 'La agenda de esta ficha aún no admite reservas.');
-  const { rows: [responsable] } = await q('SELECT nombre FROM responsables WHERE id = $1', [casa.responsableId]);
   const huella = createHash('sha256').update(JSON.stringify(entrada)).digest('hex');
   const { rows: [nueva] } = await q(
     'INSERT INTO consultas (solicitud,casa_id,version_id,responsable_id,huella,tipo,nombre,correo,movil,consentimiento,aviso,fuente,medio,campana,contenido,creado_en) ' +
     'VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) ON CONFLICT (solicitud) DO NOTHING RETURNING id::text AS referencia',
     [entrada.solicitud, casaId, casa.versionId, casa.responsableId, huella, entrada.tipo, entrada.nombre,
-      entrada.correo, entrada.movil, consentText({ responsable: responsable.nombre }), consentVersion,
+      entrada.correo, entrada.movil, consentText({ responsable: responsableConsentimientoCasa }), consentVersion,
       entrada.fuente, entrada.medio, entrada.campana, entrada.contenido, ahora]
   );
   if (nueva) return { ...nueva, repetida: false };

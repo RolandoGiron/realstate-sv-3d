@@ -29,6 +29,8 @@ export async function comprobarVideo(url) {
     await page.locator('[name=nombre]').fill('Visitante ficticio');
     await page.locator('[name=correo]').fill('visitante@example.test');
     await page.locator('[name=movil]').fill('+50370000000');
+    const consentimiento = await page.locator('.agree span').textContent();
+    const aviso = await page.locator('[name=autorizo]').getAttribute('value');
     await page.locator('[name=autorizo]').check();
     const recibido = page.waitForResponse(r => r.url().endsWith('/solicitudes') && r.status() === 201);
     await page.getByText('Solicitar contacto').click();
@@ -42,5 +44,6 @@ export async function comprobarVideo(url) {
     await page.getByText('Ver recorrido en video').click();
     await page.waitForFunction(() => document.querySelector('video').currentTime > 0.1);
     console.log('Chromium 360 px: carga al pulsar, pausa, posición 3 s y fotos visibles con fallo de video.');
+    return { consentimiento, aviso };
   } finally {await browser.close();}
 }

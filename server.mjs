@@ -78,7 +78,7 @@ async function transmitirDerivado(req, res, almacen, clave, tipo, esperaMs = 900
     reiniciar();
     const { url: temporal } = await almacen.crearLecturaTemporal({ tipo: 'derivados', clave, ttlSegundos: 45 });
     const respuesta = await fetch(temporal, {
-      method: req.method, headers: rango ? { Range: rango } : {},
+      headers: rango ? { Range: rango } : {},
       signal: aborto.signal, redirect: 'error'
     });
     if (![200,206,416].includes(respuesta.status) || (req.method !== 'HEAD' && !respuesta.body)) {
@@ -91,7 +91,10 @@ async function transmitirDerivado(req, res, almacen, clave, tipo, esperaMs = 900
       if (valor) headers[nombre] = valor;
     }
     res.writeHead(respuesta.status, headers);
-    if (req.method === 'HEAD') return res.end();
+    if (req.method === 'HEAD') {
+      await respuesta.body?.cancel();
+      return res.end();
+    }
     reiniciar();
     const progreso = new Transform({
       transform(fragmento, _codificacion, terminar) {
