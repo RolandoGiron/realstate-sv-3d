@@ -183,3 +183,34 @@ el('scene')?.addEventListener('change',async()=>{
     if (viewer?.isOpen()) await viewer.open(index);
   } catch {el('tour-msg').textContent='No se pudo abrir este ambiente. Vuelve a intentarlo.';}
 });
+
+const controles = document.querySelector('[data-compartir-casa]');
+if (controles) {
+  const url = controles.dataset.compartirCasa;
+  const aviso = controles.querySelector('[role="status"]');
+  const copiaManual = controles.querySelector('input');
+  async function copiar() {
+    try {
+      await navigator.clipboard.writeText(url);
+      copiaManual.hidden = true;
+      aviso.textContent = 'Enlace copiado.';
+    } catch {
+      copiaManual.hidden = false;
+      copiaManual.focus();
+      copiaManual.select();
+      aviso.textContent = 'Copia el enlace seleccionado.';
+    }
+  }
+  const compartir = controles.querySelector('[data-compartir]');
+  if (typeof navigator.share === 'function') {
+    compartir.hidden = false;
+    compartir.addEventListener('click', async () => {
+      try {
+        await navigator.share({ title: document.querySelector('.ficha h1').textContent, url });
+      } catch (error) {
+        if (error.name !== 'AbortError') await copiar();
+      }
+    });
+  }
+  controles.querySelector('[data-copiar]').addEventListener('click', copiar);
+}

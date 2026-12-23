@@ -69,8 +69,23 @@ export function paginaCatalogo(resultado, error = '') {
     </nav>`);
 }
 
-export function paginaFicha(casa, visitas) {
+export function paginaFicha(casa, visitas, origen) {
   const titulo = casa.titulo || 'Casa disponible';
+  const canonica = new URL('/casas/' + casa.alias, origen);
+  const distribuir = new URL(canonica);
+  distribuir.search = new URLSearchParams({ utm_source: 'compartido', utm_medium: 'referido', utm_campaign: 'casa' });
+  const whatsapp = new URL('https://wa.me/');
+  whatsapp.searchParams.set('text', distribuir.href);
+  const descripcion = casa.descripcion || titulo;
+  const social = casa.social ? new URL(canonica.pathname + '/compartir.jpg', canonica) : null;
+  const meta = `<link rel="canonical" href="${esc(canonica.href)}">
+    <meta name="description" content="${esc(descripcion)}">
+    <meta property="og:type" content="website">
+    <meta property="og:title" content="${esc(titulo)}">
+    <meta property="og:description" content="${esc(descripcion)}">
+    <meta property="og:url" content="${esc(canonica.href)}">
+    ${social ? `<meta property="og:image" content="${esc(social.href)}">` : ''}
+    <script type="module" src="/casa.js"></script>`;
   const ubicacion = [casa.zona, casa.municipio, casa.departamento].filter(Boolean).join(', ');
   const caracteristicas = [
     ['Habitaciones', casa.dormitorios], ['Baños', casa.banos], ['Parqueos', casa.parqueos],
@@ -80,6 +95,13 @@ export function paginaFicha(casa, visitas) {
   return portal(titulo, `<article class="ficha" data-casa="${casa.casaId}" data-version="${casa.versionId}">
     <a href="/">← Ver catálogo</a>
     <h1>${esc(titulo)}</h1>
+    <div class="compartir-ficha" data-compartir-casa="${esc(distribuir.href)}">
+      <a class="button light" href="${esc(whatsapp.href)}" target="_blank" rel="noopener noreferrer">WhatsApp</a>
+      <button class="button light" type="button" data-compartir hidden>Compartir</button>
+      <button class="button light" type="button" data-copiar>Copiar enlace</button>
+      <input type="url" hidden readonly aria-label="Enlace para compartir" value="${esc(distribuir.href)}">
+      <p role="status"></p>
+    </div>
     <div class="detalle">
       ${casa.portada ? `<section aria-label="Fotografías">
         <img class="portada" src="${esc(casa.portada)}" alt="Portada de ${esc(titulo)}">
@@ -105,5 +127,5 @@ export function paginaFicha(casa, visitas) {
       <h2 id="contactar-titulo">Contactar al anunciante</h2>
       ${formularioContacto({ responsable: responsableConsentimientoCasa, visitas }, '', casa.agenda, '/api/casas/' + casa.casaId + '/solicitudes')}
     </section>
-  </article>`, '<script type="module" src="/casa.js"></script>');
+  </article>`, meta);
 }

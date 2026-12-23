@@ -913,6 +913,7 @@ export async function obtenerFicha(db, alias) {
       SELECT c.operacion, c."importeCentavos", COALESCE(c.aprobada_en, c.actualizado_en) AS fecha,
         ARRAY(SELECT medio_id FROM (${fotosVisibles}) galeria) AS fotos,
         video.salidas IS NOT NULL AS video, ${clavePortada} IS NOT NULL AS portada,
+        ${claveSocial} IS NOT NULL AS social,
         EXISTS (SELECT 1 FROM solicitudes_revision s WHERE s.version_id = c."versionId"
                 AND s.condiciones->'horarios' <> '[]'::jsonb) AS agenda
       ${mediosPublicos}
@@ -922,7 +923,7 @@ export async function obtenerFicha(db, alias) {
     const fotos = detalle.fotos.map(id => `/api/casas/${casa.casaId}/fotos/${casa.versionId}/${id}`);
     const portada = fotos[0] ?? (detalle.portada ? `/api/casas/${casa.casaId}/portada/${casa.versionId}` : null);
     return { ...casa, operacion: detalle.operacion, importeCentavos: detalle.importeCentavos === null ? null : Number(detalle.importeCentavos),
-      fecha: detalle.fecha, fotos, portada, video: detalle.video, agenda: detalle.agenda };
+      fecha: detalle.fecha, fotos, portada, video: detalle.video, social: detalle.social, agenda: detalle.agenda };
   });
 }
 
@@ -942,4 +943,15 @@ export async function leerVideoPublicado(query, casaId, versionId) {
     SELECT video.salidas#>'{guiado}' AS guiado, video.salidas#>'{portada}' AS portada
     ${mediosPublicos} WHERE c."casaId"=$1 AND c."versionId"=$2`, [casaId, versionId]);
   return fila ?? null;
+}
+
+
+const claveSocial = `COALESCE(foto.variantes#>>'{social,clave}', video.salidas#>>'{portada,clave}',
+  foto.variantes#>>'{portada,clave}', foto.variantes#>>'{miniatura,clave}')`;
+
+export async function claveSocialPublica(db, alias) {
+  const { rows: [foto] } = await db.query(`
+    SELECT ${claveSocial} AS clave ${mediosPublicos} WHERE c.alias=$1`, [alias]);
+  if (!foto?.clave) throw new PublicError(404, 'Imagen social no encontrada.');
+  return foto.clave;
 }

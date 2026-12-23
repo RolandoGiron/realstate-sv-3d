@@ -32,7 +32,7 @@ import {
 } from './app/sesiones.mjs';
 import { openRecords, PublicError, saveEntry, slotsFor, validateEntry } from './app/registro.mjs';
 import {
-  obtenerFicha, claveFotoPublica, listarCatalogo, clavePortadaPublica, obtenerCasaPublica, vistaPublicaCasa, crearCasa,
+  obtenerFicha, claveFotoPublica, claveSocialPublica, listarCatalogo, clavePortadaPublica, obtenerCasaPublica, vistaPublicaCasa, crearCasa,
   obtenerBorradorCasa, guardarBorradorCasa, listarMisPropiedades,
   crearBorradorSucesor, cambiarDisponibilidad
 } from './app/propiedades.mjs';
@@ -364,7 +364,7 @@ export function createApp(settings = readSettings(), {
         const ficha = /^\/casas\/([a-z0-9-]{3,80})$/.exec(path);
         if (ficha) {
           const casa = await obtenerFicha(obtenerPool(), ficha[1]);
-          const documento = paginaFicha(casa, house.visitas);
+          const documento = paginaFicha(casa, house.visitas, settings.origin);
           res.writeHead(200, { ...privateHeaders, 'Content-Type': 'text/html; charset=utf-8' });
           return res.end(req.method === 'HEAD' ? undefined : documento);
         }
@@ -394,6 +394,14 @@ export function createApp(settings = readSettings(), {
           if (!clave) throw new PublicError(404, 'Video no disponible.');
           if (!almacen) throw new PublicError(503, 'El video no está disponible.');
           return await transmitirDerivado(req, res, almacen, clave, variante === 'guiado' ? 'video/mp4' : 'image/jpeg', esperaMedioMs);
+        }
+        const social = /^\/casas\/([a-z0-9-]{3,80})\/compartir\.jpg$/.exec(path);
+        if (social) {
+          const clave = await claveSocialPublica(obtenerPool(), social[1]);
+          if (!almacen) throw new PublicError(503, 'La imagen no está disponible.');
+          const foto = await descargar(almacen, 'derivados', clave, 6 * 1024 * 1024);
+          res.writeHead(200, { ...privateHeaders, 'Content-Type': 'image/jpeg', 'Content-Length': foto.length });
+          return res.end(req.method === 'HEAD' ? undefined : foto);
         }
         const imagen = /^\/api\/casas\/([^/]+)\/fotos\/([^/]+)\/([^/]+)$/.exec(path);
         const portada = /^\/api\/casas\/([^/]+)\/portada\/([^/]+)$/.exec(path);
