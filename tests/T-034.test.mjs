@@ -30,7 +30,11 @@ async function prepararVideo(pool, casa) {
 
 test('recorrido público con rangos entrega únicamente la guía aprobada', { skip: sinBase }, async t => {
   const datos = Buffer.from('video de ensayo');
+  const rangosOrigen = [];
+  const metodosOrigen = new Set();
   const servidor = createServer((req, res) => {
+    metodosOrigen.add(req.method);
+    if (req.headers.range) rangosOrigen.push(req.headers.range);
     if (req.method !== 'GET') return res.writeHead(403).end();
     if (servirPortada(req, res)) return;
     assert.equal(req.url, '/ensayo/video.mp4');
@@ -60,19 +64,37 @@ test('recorrido público con rangos entrega únicamente la guía aprobada', { sk
         assert.equal(cabecera.status,200);
         assert.equal(await cabecera.text(),'');
       }
+      // HEAD ignora Range (RFC 9110 §14.2): objeto completo, sin cuerpo ni Content-Range,
+      // ni 416 ante un rango malformado, y sin reenviar el rango al almacenamiento.
+      for (const url of [guiado.url, guiado.portada]) {
+        for (const rango of ['bytes=2-4', 'bytes=abc', 'items=0-5']) {
+          const cabecera = await request(url, { method: 'HEAD', headers: { range: rango } });
+          assert.equal(cabecera.status, 200, 'HEAD con ' + rango);
+          assert.equal(cabecera.headers.get('content-range'), null);
+          assert.equal(cabecera.headers.get('accept-ranges'), 'bytes');
+          assert.equal(await cabecera.text(), '');
+        }
+      }
+      const completa = await request(guiado.url, { method: 'HEAD', headers: { range: 'bytes=2-4' } });
+      assert.equal(completa.headers.get('content-length'), String(datos.length));
+      assert.equal(completa.headers.get('content-type'), 'video/mp4');
       assert.equal((await (await request(ruta(b))).json()).guiado, null);
       const rango = await request(guiado.url, { headers: { range: 'bytes=2-4' } });
       assert.equal(rango.status, 206);
       assert.equal(rango.headers.get('content-range'), 'bytes 2-4/' + datos.length);
       assert.equal(rango.headers.get('content-type'), 'video/mp4');
       assert.equal(await rango.text(), 'deo');
+      assert.equal((await request(guiado.url, { headers: { range: 'bytes=abc' } })).status, 416);
+      assert.deepEqual(rangosOrigen, ['bytes=2-4']);
+      assert.deepEqual([...metodosOrigen], ['GET']);
       for (const variante of ['esferico','original']) {
         assert.equal((await request(guiado.url.replace(/guiado$/,variante))).status, 404);
       }
       assert.equal((await request(guiado.url.replace(a.casaId,b.casaId))).status, 404);
       await post('/api/casas/' + a.casaId + '/disponibilidad', a.sesion, { accion: 'retirar', motivo: 'Retirada ficticia.' });
       for (const url of [ruta(a),guiado.url,guiado.portada]) assert.equal((await request(url)).status, 404);
-      t.diagnostic('Manifiesto 200 con guía y portada, fotos 200 con guiado nulo, rango 206, retirado/original/esférico 404.');
+      assert.deepEqual(rangosOrigen, ['bytes=2-4']);
+      t.diagnostic('Manifiesto 200 con guía y portada, fotos 200 con guiado nulo, rango GET 206 y 416 malformado, HEAD 200 sin Content-Range con rangos válidos y malformados, retirado/original/esférico 404.');
     }, { prepararVideo, leerMedio: clave => ({ url: 'http://127.0.0.1:' + servidor.address().port + '/' + clave }) });
   } finally {
     servidor.close();

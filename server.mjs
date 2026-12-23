@@ -63,7 +63,11 @@ function json(res,status,data) {
   res.end(JSON.stringify(data));
 }
 async function transmitirDerivado(req, res, almacen, clave, tipo, esperaMs = 90000) {
-  const rango = req.headers.range;
+  // El campo Range solo se aplica a GET (RFC 9110 §14.2). En HEAD se ignora por completo:
+  // ni se valida ni se reenvía al almacenamiento, y la respuesta lleva las cabeceras del
+  // objeto completo, sin cuerpo ni Content-Range.
+  const soloCabeceras = req.method === 'HEAD';
+  const rango = soloCabeceras ? null : req.headers.range;
   if (rango && !/^bytes=(?:\d+-\d*|-\d+)$/.test(rango)) throw new PublicError(416, 'Rango no válido.');
   const aborto = new AbortController();
   const cancelar = () => aborto.abort();
@@ -81,17 +85,21 @@ async function transmitirDerivado(req, res, almacen, clave, tipo, esperaMs = 900
       headers: rango ? { Range: rango } : {},
       signal: aborto.signal, redirect: 'error'
     });
-    if (![200,206,416].includes(respuesta.status) || (req.method !== 'HEAD' && !respuesta.body)) {
+    // Sin rango reenviado, el almacenamiento responde el objeto completo: en HEAD solo se
+    // admite ese 200 y nunca se propaga un estado parcial.
+    const admitidos = soloCabeceras ? [200] : [200,206,416];
+    if (!admitidos.includes(respuesta.status) || (!soloCabeceras && !respuesta.body)) {
       await respuesta.body?.cancel();
       throw new PublicError(502, 'El video no está disponible.');
     }
     const headers = { ...privateHeaders, 'Content-Type': tipo, 'Accept-Ranges': 'bytes' };
     for (const nombre of ['content-length','content-range']) {
+      if (soloCabeceras && nombre === 'content-range') continue;
       const valor = respuesta.headers.get(nombre);
       if (valor) headers[nombre] = valor;
     }
-    res.writeHead(respuesta.status, headers);
-    if (req.method === 'HEAD') {
+    res.writeHead(soloCabeceras ? 200 : respuesta.status, headers);
+    if (soloCabeceras) {
       await respuesta.body?.cancel();
       return res.end();
     }
