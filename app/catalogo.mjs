@@ -1,5 +1,5 @@
 import { DEPARTAMENTOS_SV } from './territorio.mjs';
-import { esc } from './pagina.mjs';
+import { esc, formularioContacto } from './pagina.mjs';
 import { etiquetaOperacion, formatearImporte } from '../public/moneda.js';
 
 function tarjeta(casa, indice) {
@@ -100,5 +100,9 @@ export function paginaFicha(casa) {
       <video controls playsinline preload="none" tabindex="0" hidden></video>
       <p role="status" data-aviso-video></p>
     </section>` : ''}
+    <section class="contacto-ficha" aria-labelledby="contactar-titulo">
+      <h2 id="contactar-titulo">Contactar al anunciante</h2>
+      ${formularioContacto({ responsable: 'la persona responsable de esta casa' }, '', false, '/api/casas/' + casa.casaId + '/solicitudes')}
+    </section>
   </article>`, '<script type="module" src="/casa.js"></script>');
 }

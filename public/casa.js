@@ -17,7 +17,15 @@ if (abrirVideo) abrirVideo.addEventListener('click', async () => {
     const respuesta = await fetch('/api/casas/' + fichaPublica.dataset.casa + '/recorrido');
     if (!respuesta.ok) throw new Error();
     const { guiado, versionId } = await respuesta.json();
-    if (!guiado || versionId !== fichaPublica.dataset.version) throw new Error();
+    if (versionId !== fichaPublica.dataset.version) {
+      const enlace = document.createElement('a');
+      enlace.href = location.href;
+      enlace.textContent = 'Recargar la ficha';
+      aviso.replaceChildren('El anuncio se actualizó. ', enlace);
+      abrirVideo.disabled = false;
+      return;
+    }
+    if (!guiado) throw new Error();
     video.addEventListener('error', recuperar, { once: true });
     if (guiado.portada) video.poster = guiado.portada;
     video.src = guiado.url;
@@ -31,6 +39,7 @@ if (abrirVideo) abrirVideo.addEventListener('click', async () => {
 });
 
 const slot = el('horario');
+const apiCasa = fichaPublica ? '/api/casas/' + fichaPublica.dataset.casa : '/api';
 let scheduleSerial = 0;
 let lastSubmission = null;
 let calendarURL;
@@ -66,8 +75,10 @@ async function refreshSlots() {
 }
 function modeChanged() {
   const booking=form.elements.tipo.value==='visita';
-  el('slotbox').hidden=!booking;
-  slot.required=booking;
+  if (slot) {
+    el('slotbox').hidden=!booking;
+    slot.required=booking;
+  }
   el('submit').textContent=booking?'Reservar visita presencial':'Solicitar contacto';
   el('form-msg').textContent='';
   if (booking) refreshSlots();
@@ -123,7 +134,7 @@ form?.addEventListener('submit',async event=>{
   if (!lastSubmission || fingerprint!==lastSubmission.fingerprint) lastSubmission={fingerprint,id:newId()};
   button.disabled=true; el('form-msg').textContent='Enviando…';
   try {
-    const response=await fetch('/api/solicitudes',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...data,solicitud:lastSubmission.id})});
+    const response=await fetch(apiCasa + '/solicitudes',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...data,solicitud:lastSubmission.id})});
     const result=await response.json();
     if (!response.ok) {
       if (response.status===409 && data.tipo==='visita') await refreshSlots();

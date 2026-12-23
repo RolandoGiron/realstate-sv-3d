@@ -408,6 +408,23 @@ export function recuperacionPage({house, origin, token = ''}) {
   });
 }
 
+export function formularioContacto(house, privacy = '', agenda = true, destino = '/api/solicitudes') {
+  return `<div class="card"><form id="lead" method="post" action="${esc(destino)}">${agenda ? `<fieldset class="modes"><legend>¿Cómo prefieres continuar?</legend>
+<label><input type="radio" name="tipo" value="contacto" checked> Que me contacten</label><label><input type="radio" name="tipo" value="visita"> Agendar visita</label></fieldset>
+<div id="slotbox" hidden><label class="field">Horario en El Salvador<select name="horario" id="horario"><option value="">Selecciona un horario</option></select></label>
+<p class="fine" id="slot-info" role="status">Visitas de ${house.visitas.duracionMin} minutos.</p></div>` : '<input type="hidden" name="tipo" value="contacto">' }
+<label class="field">Nombre<input name="nombre" autocomplete="name" required minlength="2" maxlength="100" placeholder="Tu nombre"></label>
+<label class="field">Correo electrónico<input type="email" name="correo" autocomplete="email" required maxlength="254" placeholder="tu@correo.com"></label>
+<label class="field">Móvil con código de país<input type="tel" name="movil" autocomplete="tel" required maxlength="36" placeholder="+503 7000 0000"></label>
+<label class="trap" aria-hidden="true">Empresa<input name="empresa" autocomplete="off" tabindex="-1"></label>
+<label class="agree"><input type="checkbox" name="autorizo" required value="${consentVersion}"><span>${esc(consentText(house))}</span></label>
+<details class="privacy"><summary>Uso de mis datos</summary><p>El propietario recibe tu solicitud y el canal por el que llegaste.${privacy}</p></details>
+<button class="button primary" type="submit" id="submit">Solicitar contacto <span aria-hidden="true">↗</span></button>
+<p id="form-msg" role="alert"></p></form>
+<div id="success" tabindex="-1" hidden><p class="kicker">Tu solicitud</p><h3 id="thanks"></h3><p id="receipt"></p><div id="calendar"></div><button class="text-button" type="button" id="again">Volver al formulario</button></div>
+<noscript><p>Activa JavaScript para reservar o registrar tus datos.${house.correoContacto?' También puedes escribir a '+esc(house.correoContacto)+'.':''}</p></noscript></div>`;
+}
+
 export function page({house,origin}) {
   const title = esc(house.titulo);
   const preview = house.demostracion ? 'Demostración · ' : '';
@@ -451,20 +468,7 @@ ${price || house.detalles.length ? `<div class="wrap facts">${price?'<strong>'+e
 <p>Elige un horario o deja tus datos para que el propietario te contacte sobre esta casa.</p>
 <p class="location">${esc(house.zona)}<br><small>El propietario comparte el punto de encuentro en privado.</small></p>
 ${house.demostracion?'<p class="demo-note">Ficha de demostración. Usa datos ficticios para probar el formulario y la agenda.</p>':''}</div>
-<div class="card"><form id="lead"><fieldset class="modes"><legend>¿Cómo prefieres continuar?</legend>
-<label><input type="radio" name="tipo" value="contacto" checked> Que me contacten</label><label><input type="radio" name="tipo" value="visita"> Agendar visita</label></fieldset>
-<div id="slotbox" hidden><label class="field">Horario en El Salvador<select name="horario" id="horario"><option value="">Selecciona un horario</option></select></label>
-<p class="fine" id="slot-info" role="status">Visitas de ${house.visitas.duracionMin} minutos.</p></div>
-<label class="field">Nombre<input name="nombre" autocomplete="name" required minlength="2" maxlength="100" placeholder="Tu nombre"></label>
-<label class="field">Correo electrónico<input type="email" name="correo" autocomplete="email" required maxlength="254" placeholder="tu@correo.com"></label>
-<label class="field">Móvil con código de país<input type="tel" name="movil" autocomplete="tel" required maxlength="36" placeholder="+503 7000 0000"></label>
-<label class="trap" aria-hidden="true">Empresa<input name="empresa" autocomplete="off" tabindex="-1"></label>
-<label class="agree"><input type="checkbox" name="autorizo" required value="${consentVersion}"><span>${esc(consentText(house))}</span></label>
-<details class="privacy"><summary>Uso de mis datos</summary><p>El propietario recibe tu solicitud y el canal por el que llegaste.${privacy}</p></details>
-<button class="button primary" type="submit" id="submit">Solicitar contacto <span aria-hidden="true">↗</span></button>
-<p id="form-msg" role="alert"></p></form>
-<div id="success" tabindex="-1" hidden><p class="kicker">Tu solicitud</p><h3 id="thanks"></h3><p id="receipt"></p><div id="calendar"></div><button class="text-button" type="button" id="again">Volver al formulario</button></div>
-<noscript><p>Activa JavaScript para reservar o registrar tus datos.${house.correoContacto?' También puedes escribir a '+esc(house.correoContacto)+'.':''}</p></noscript></div>
+${formularioContacto(house, privacy)}
 </div></section></main><footer class="wrap"><span class="brand">Casa Abierta</span><span>${esc(house.zona)} · ${house.demostracion?'Demostración':'Venta directa'}</span></footer>
 </body></html>`;
 }

@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 
 import { peticion, conEntorno, crearCuenta, abrirSesion, insertarResponsable, publicar } from './borradores.mjs';
 import { createApp } from '../../server.mjs';
-export function conPortal(trabajo, { prepararVideo, leerMedio } = {}) {
+export function conPortal(trabajo, { prepararVideo, leerMedio, esperaMedioMs } = {}) {
   return conEntorno(async (e) => {
     const imagenes = new Map();
     const almacenamiento = {
@@ -88,11 +88,11 @@ export function conPortal(trabajo, { prepararVideo, leerMedio } = {}) {
       }
     }
     const settings = { ...e.settings, house: { ...e.settings.house, demostracion: false } };
-    const server = createApp(settings, { cuentasPool: pool, almacenamiento, correo: {} });
+    const server = createApp(settings, { cuentasPool: pool, almacenamiento, correo: {}, esperaMedioMs });
 
     try {
       const request = peticion(server);
-      return await trabajo({ ...e, request, casas, post, moderador, server });
+      return await trabajo({ ...e, request, casas, post, moderador, server, configuracionPortal: settings });
     } finally {
       if (server.listening) await new Promise(resolve => server.close(resolve));
       else server.emit('close');

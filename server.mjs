@@ -1,7 +1,8 @@
 import { consultarRecorrido } from './app/recorrido.mjs';
 import { paginaCatalogo, paginaFicha } from './app/catalogo.mjs';
 import { limitesMedios, metricasMedios } from './app/consumo-medios.mjs';
-import { Readable } from 'node:stream';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { descargar, leerGaleria, leerMiniatura, leerMiniaturaRevision, ordenarGaleria, procesarFoto } from './app/fotos.mjs';
 import { iniciarMedio, operarMedio, listarVideos, consultarVistaVideo } from './app/medios.mjs';
 import { atenderReporte, colaModeracion, decidirRevision, leerRevision, registrarReporte } from './app/moderacion.mjs';
@@ -61,30 +62,50 @@ function json(res,status,data) {
   res.writeHead(status, {'Content-Type':'application/json; charset=utf-8', ...privateHeaders});
   res.end(JSON.stringify(data));
 }
-async function transmitirDerivado(req, res, almacen, clave, tipo) {
-  const { url: temporal } = await almacen.crearLecturaTemporal({ tipo: 'derivados', clave, ttlSegundos: 45 });
+async function transmitirDerivado(req, res, almacen, clave, tipo, esperaMs = 90000) {
   const rango = req.headers.range;
   if (rango && !/^bytes=(?:\d+-\d*|-\d+)$/.test(rango)) throw new PublicError(416, 'Rango no válido.');
-  const respuesta = await fetch(temporal, {
-    headers: rango ? { Range: rango } : {}, signal: AbortSignal.timeout(90000), redirect: 'error'
-  });
-  if (![200,206,416].includes(respuesta.status) || !respuesta.body) {
-    throw new PublicError(502, 'El video no está disponible.');
+  const aborto = new AbortController();
+  const cancelar = () => aborto.abort();
+  let espera;
+  const reiniciar = () => {
+    clearTimeout(espera);
+    espera = setTimeout(cancelar, esperaMs);
+    espera.unref();
+  };
+  res.once('close', cancelar);
+  try {
+    reiniciar();
+    const { url: temporal } = await almacen.crearLecturaTemporal({ tipo: 'derivados', clave, ttlSegundos: 45 });
+    const respuesta = await fetch(temporal, {
+      method: req.method, headers: rango ? { Range: rango } : {},
+      signal: aborto.signal, redirect: 'error'
+    });
+    if (![200,206,416].includes(respuesta.status) || (req.method !== 'HEAD' && !respuesta.body)) {
+      await respuesta.body?.cancel();
+      throw new PublicError(502, 'El video no está disponible.');
+    }
+    const headers = { ...privateHeaders, 'Content-Type': tipo, 'Accept-Ranges': 'bytes' };
+    for (const nombre of ['content-length','content-range']) {
+      const valor = respuesta.headers.get(nombre);
+      if (valor) headers[nombre] = valor;
+    }
+    res.writeHead(respuesta.status, headers);
+    if (req.method === 'HEAD') return res.end();
+    reiniciar();
+    const progreso = new Transform({
+      transform(fragmento, _codificacion, terminar) {
+        reiniciar();
+        terminar(null, fragmento);
+      }
+    });
+    await pipeline(Readable.fromWeb(respuesta.body), progreso, res, { signal: aborto.signal });
+  } catch (error) {
+    if (!res.destroyed) throw error instanceof PublicError ? error : new PublicError(502, 'El video no está disponible.');
+  } finally {
+    clearTimeout(espera);
+    res.off('close', cancelar);
   }
-  const headers = { ...privateHeaders, 'Content-Type': tipo,
-    'Accept-Ranges': 'bytes' };
-  for (const nombre of ['content-length','content-range']) {
-    const valor = respuesta.headers.get(nombre);
-    if (valor) headers[nombre] = valor;
-  }
-  res.writeHead(respuesta.status, headers);
-  if (req.method === 'HEAD') {
-    await respuesta.body.cancel();
-    return res.end();
-  }
-  const origen = Readable.fromWeb(respuesta.body);
-  res.on('close', () => origen.destroy());
-  origen.on('error', () => res.destroy()).pipe(res);
 }
 async function body(req, limiteBytes = 8192) {
   if (req.headers['content-type']?.split(';')[0] !== 'application/json') throw new PublicError(415,'Envía los datos desde el formulario.');
@@ -121,7 +142,8 @@ export function createApp(settings = readSettings(), {
   cuentasPool = null,
   correo = null,
   transporteCorreo = null,
-  almacenamiento = null
+  almacenamiento = null,
+  esperaMedioMs,
 } = {}) {
   const db = openRecords(settings);
   const {house,media} = settings;
@@ -276,7 +298,7 @@ export function createApp(settings = readSettings(), {
         if (!usuario) throw new PublicError(401, 'Inicia sesión para continuar.');
         if (!almacen) throw new PublicError(503, 'Los medios no están habilitados.');
         const salida = await obtenerPool().transaction(q => consultarVistaVideo(q, usuario, vistaVideo[1], vistaVideo[2]));
-        return await transmitirDerivado(req, res, almacen, salida.clave, vistaVideo[2] === 'guiado' ? 'video/mp4' : 'image/jpeg');
+        return await transmitirDerivado(req, res, almacen, salida.clave, vistaVideo[2] === 'guiado' ? 'video/mp4' : 'image/jpeg', esperaMedioMs);
       }
       if (req.method === 'GET' && path === '/api/medios') {
         const usuario = await usuarioDeSesion(req);
@@ -341,7 +363,7 @@ export function createApp(settings = readSettings(), {
           const clave = video[variante]?.clave;
           if (!clave) throw new PublicError(404, 'Video no disponible.');
           if (!almacen) throw new PublicError(503, 'El video no está disponible.');
-          return await transmitirDerivado(req, res, almacen, clave, variante === 'guiado' ? 'video/mp4' : 'image/jpeg');
+          return await transmitirDerivado(req, res, almacen, clave, variante === 'guiado' ? 'video/mp4' : 'image/jpeg', esperaMedioMs);
         }
         const imagen = /^\/api\/casas\/([^/]+)\/fotos\/([^/]+)\/([^/]+)$/.exec(path);
         const portada = /^\/api\/casas\/([^/]+)\/portada\/([^/]+)$/.exec(path);

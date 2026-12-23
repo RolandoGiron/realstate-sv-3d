@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -6,6 +7,14 @@ import { promisify } from 'node:util';
 import { execFile } from 'node:child_process';
 import { sinBase } from './ayuda/borradores.mjs';
 import { conPortal } from './ayuda/portal.mjs';
+
+const portadaSintetica = readFileSync('media/muestra/portada.jpg');
+
+function servirPortada(req, res) {
+  if (req.url !== '/ensayo/video.jpg') return false;
+  res.writeHead(200, { 'Content-Type': 'image/jpeg' }).end(portadaSintetica);
+  return true;
+}
 
 async function prepararVideo(pool, casa) {
   const { rows: [medio] } = await pool.query(`
@@ -22,6 +31,7 @@ async function prepararVideo(pool, casa) {
 test('recorrido público con rangos entrega únicamente la guía aprobada', { skip: sinBase }, async t => {
   const datos = Buffer.from('video de ensayo');
   const servidor = createServer((req, res) => {
+    if (servirPortada(req, res)) return;
     assert.equal(req.url, '/ensayo/video.mp4');
     if (req.headers.range === 'bytes=2-4') {
       res.writeHead(206, { 'Content-Length': 3, 'Content-Range': 'bytes 2-4/' + datos.length });
@@ -40,6 +50,10 @@ test('recorrido público con rangos entrega únicamente la guía aprobada', { sk
       assert.equal(versionId, a.versionId);
       assert.equal(interactivo, null);
       assert.equal(guiado.duracionSeg, 5);
+      const portada = await request(guiado.portada);
+      assert.equal(portada.status, 200);
+      assert.equal(portada.headers.get('content-type'), 'image/jpeg');
+      assert.deepEqual(Buffer.from(await portada.arrayBuffer()), portadaSintetica);
       assert.equal((await (await request(ruta(b))).json()).guiado, null);
       const rango = await request(guiado.url, { headers: { range: 'bytes=2-4' } });
       assert.equal(rango.status, 206);
@@ -68,6 +82,7 @@ test('Chromium reproduce, pausa y adelanta la guía desde la ficha', {
     '-pix_fmt','yuv420p','-c:v','libx264','-movflags','frag_keyframe+empty_moov','-f','mp4','pipe:1'
   ], { encoding: 'buffer' });
   const servidor = createServer((req, res) => {
+    if (servirPortada(req, res)) return;
     if (req.url !== '/ensayo/video.mp4') return res.writeHead(404).end();
     const inicio = Number(/^bytes=(\d+)/.exec(req.headers.range ?? '')?.[1] ?? 0);
     res.writeHead(req.headers.range ? 206 : 200, {
@@ -78,13 +93,52 @@ test('Chromium reproduce, pausa y adelanta la guía desde la ficha', {
   servidor.listen(0, '127.0.0.1');
   await once(servidor, 'listening');
   try {
-    await conPortal(async ({ server, casas, request }) => {
+    await conPortal(async ({ server, casas, request, configuracionPortal }) => {
       server.listen(0, '127.0.0.1');
       await once(server, 'listening');
+      configuracionPortal.origin = 'http://127.0.0.1:' + server.address().port;
       const {alias} = await (await request('/api/casas/' + casas[0].casaId)).json();
-      await comprobarVideo('http://127.0.0.1:' + server.address().port + '/casas/' + alias);
+      await comprobarVideo(configuracionPortal.origin + '/casas/' + alias);
     }, { prepararVideo, leerMedio: clave => ({ url: 'http://127.0.0.1:' + servidor.address().port + '/' + clave }) });
   } finally {
     servidor.close();
+  }
+});
+
+test('la transmisión prolongada conserva el progreso y el cierre cancela el origen', { skip: sinBase }, async () => {
+  let cancelarOrigen;
+  const origenCerrado = new Promise(resolve => { cancelarOrigen = resolve; });
+  const upstream = createServer((req, res) => {
+    let enviados = 0;
+    const reloj = setInterval(() => {
+      res.write(String(enviados++));
+      if (enviados === 6 && !req.headers.range) res.end();
+    }, 75);
+    res.on('close', () => {
+      clearInterval(reloj);
+      if (req.headers.range) cancelarOrigen();
+    });
+    res.writeHead(200, { 'Content-Type':'video/mp4' }).flushHeaders();
+  });
+  upstream.listen(0,'127.0.0.1');
+  await once(upstream,'listening');
+  try {
+    await conPortal(async ({server,casas}) => {
+      server.listen(0,'127.0.0.1');
+      await once(server,'listening');
+      const base = 'http://127.0.0.1:' + server.address().port + '/api/casas/' + casas[0].casaId + '/recorrido';
+      const {guiado} = await (await fetch(base)).json();
+      const url = new URL(guiado.url,base);
+      assert.equal(await (await fetch(url)).text(),'012345');
+      const desconectar = new AbortController();
+      const respuesta = await fetch(url,{headers:{Range:'bytes=0-'},signal:desconectar.signal});
+      await respuesta.body.getReader().read();
+      desconectar.abort();
+      await Promise.race([origenCerrado, new Promise((_,rechazar) => {
+        setTimeout(() => rechazar(new Error('El origen siguió leyendo')), 1500).unref();
+      })]);
+    }, {prepararVideo, esperaMedioMs: 320, leerMedio: clave => ({url: 'http://127.0.0.1:' + upstream.address().port + '/' + clave})});
+  } finally {
+    upstream.close();
   }
 });
