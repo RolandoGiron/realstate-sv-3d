@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 
 import { peticion, conEntorno, crearCuenta, abrirSesion, insertarResponsable, publicar } from './borradores.mjs';
 import { createApp } from '../../server.mjs';
-export function conPortal(trabajo, { prepararVideo, leerMedio, esperaMedioMs,
+export function conPortal(trabajo, { prepararVideo, leerMedio, esperaMedioMs, resumenR2 = null,
   reloj = () => new Date('2026-12-23T13:00:00Z'), antesDeConsultar } = {}) {
   return conEntorno(async (e) => {
     const imagenes = new Map();
@@ -89,7 +89,7 @@ export function conPortal(trabajo, { prepararVideo, leerMedio, esperaMedioMs,
         });
       }
     }
-    const settings = { ...e.settings, house: { ...e.settings.house, demostracion: false } };
+    const settings = { ...e.settings, r2: resumenR2, house: { ...e.settings.house, demostracion: false } };
     const cuentasPool = antesDeConsultar ? {
       ...pool,
       transaction: trabajo => pool.transaction(query => trabajo(async (sql, valores) => {

@@ -42,8 +42,11 @@ import {
 import { autorizarAdministrador, autorizarCasa, exigirCuentaActiva } from './app/permisos.mjs';
 import { crearAlmacenamiento, directivasCspAlmacenamiento, ErrorAlmacenamiento } from './app/almacenamiento.mjs';
 
-function politicaCsp(r2) {
+function politicaCsp(r2, permitirDerivados = false) {
   const { connect, img, media } = directivasCspAlmacenamiento(r2);
+  if (permitirDerivados && r2) {
+    media.push(new URL(`/${r2.buckets.derivados}/`, r2.endpoint).href);
+  }
   const fuentes = origenes => ["'self'", ...new Set(origenes)].join(' ');
   return [
     "default-src 'self'",
@@ -166,6 +169,7 @@ export function createApp(settings = readSettings(), {
   const almacen = almacenamiento;
   const limitesCarga = limitesMedios();
   const csp = politicaCsp(settings.r2);
+  const cspInteractivo = politicaCsp(settings.r2, true);
   const html = page({ ...settings, accesoCatalogo: Boolean(cuentasPool || process.env.DATABASE_URL) });
   const htmlRegistro = registroPage(settings);
   const htmlIngresar = ingresarPage(settings);
@@ -439,6 +443,7 @@ export function createApp(settings = readSettings(), {
             const acceso = await resolverAcceso(casa.casaId, clock(), obtenerPool());
             casa.interactivo = acceso.versionId === casa.versionId && acceso.acceso.interactivo;
           }
+          if (casa.interactivo) res.setHeader('Content-Security-Policy', cspInteractivo);
           const documento = paginaFicha(casa, house.visitas, settings.origin);
           res.writeHead(200, { ...privateHeaders, 'Content-Type': 'text/html; charset=utf-8' });
           return res.end(req.method === 'HEAD' ? undefined : documento);

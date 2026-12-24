@@ -22,6 +22,7 @@ test('cada emisión revalida medio, casa, versión y vigencia y mantiene el guia
   let ahora = new Date('2026-12-23T13:00:00Z');
   const fin = new Date('2026-12-23T13:01:00Z');
   const emisiones = [];
+  const resumenR2 = { endpoint:'https://almacen.example.test', buckets:{ derivados:'ensayo-derivados' } };
   await conPortal(async ({ casas: [a,b], moderador, pool, post, request, json }) => {
     const rutasA = rutas(a);
     const rutasB = rutas(b);
@@ -36,6 +37,15 @@ test('cada emisión revalida medio, casa, versión y vigencia y mantiene el guia
     assert.equal((await ver(rutasA.recorrido)).interactivo, null);
     assert.equal((await firmar(video.id)).status, 403);
     await post(rutasA.admin, moderador, activacion(a, ahora, fin));
+    const catalogo = await ver('/api/casas');
+    const ficha = casa => request('/casas/' + catalogo.casas.find(c => c.casaId === casa.casaId).alias);
+    const fichaA = await ficha(a);
+    const fichaB = await ficha(b);
+    assert.equal(fichaA.status, 200);
+    assert.equal(fichaB.status, 200);
+    assert.ok(fichaA.headers.get('content-security-policy').split('; ').includes(
+      "media-src 'self' https://almacen.example.test/ensayo-derivados/"));
+    assert.ok(!fichaB.headers.get('content-security-policy').includes('media-src'));
     const manifesto = await request(rutasA.recorrido);
     assert.equal(manifesto.headers.get('cache-control'), 'no-store');
     const datos = await manifesto.json();
@@ -72,7 +82,7 @@ test('cada emisión revalida medio, casa, versión y vigencia y mantiene el guia
     assert.equal((await request(rutasA.recorrido)).status, 404);
     assert.equal((await firmar(video.id)).status, 404);
     t.diagnostic('Solo esférico firmado. Vigencia hasta 13:01 UTC: emisión a +45 s y renovación limitada a 19 s. Revocar o vencer devuelve 403, cuenta suspendida 404, y el modo guiado sigue disponible para la ficha visible.');
-  }, { reloj: () => ahora, prepararVideo: insertarVideoPortal, leerMedio: (clave, ttl) => {
+  }, { reloj: () => ahora, resumenR2, prepararVideo: insertarVideoPortal, leerMedio: (clave, ttl) => {
     emisiones.push({ clave, ttl });
     return { url:'https://almacen.example.test/ensayo/' + emisiones.length, expiraEn:new Date(ahora.getTime() + ttl * 1000).toISOString() };
   } });
